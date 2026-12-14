@@ -14,3 +14,25 @@
 @media(pointer:coarse){.touch{display:block}#joystick{pointer-events:auto;width:100px;height:100px;position:absolute;left:17px;bottom:83px;border-radius:50%;border:1px solid #f7f8e57a;background:#1726267d;touch-action:none}#knob{position:absolute;width:40px;height:40px;inset:29px;background:#f5d99fc7;border-radius:50%;box-shadow:0 2px 8px #22363299}.tools button,.quick button{min-height:44px}}
 @media(max-width:650px){.menu{background:linear-gradient(80deg,#101d23dc,#10232c40),linear-gradient(0deg,#101a23a0,transparent 65%);padding:23px}.menu-foot{flex-direction:column;align-items:start}.where{padding:8px}.where small{font-size:.64rem}.target{left:10px;max-width:62vw}.topline{left:10px;right:10px;gap:6px}.stats{left:10px;gap:10px;padding:7px 9px}.stats small{font-size:.48rem}.stats b{font-size:.8rem}.quick{right:10px}.quick button{padding-inline:5px;font-size:.69rem}}
 @media(max-height:570px){.hero{margin:.6rem 0}.hero h1{font-size:clamp(3.6rem,11vh,6rem)}.dek{margin:.75rem 0}.menu-foot{font-size:.55rem}}
+
+/* Dual exit-pupil field, built in SVG so the lens stays sharp on HiDPI displays. */
+#optics{position:fixed;inset:0;z-index:3;pointer-events:none;isolation:isolate;opacity:1}
+.lens-view{position:absolute;width:min(101vw,150svh);height:auto;left:50%;top:50%;transform:translate(-50%,-50%);overflow:visible;pointer-events:none}
+.optic-readout{position:absolute;left:50%;bottom:max(10px,env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);text-align:center;pointer-events:none;color:#f2edde;text-shadow:0 1px 4px #000;line-height:1.2}
+.optic-caption{display:block;color:#c3c9b5;font-size:.61rem;letter-spacing:.21em;margin-bottom:4px}
+.optic-readout>div{display:flex;align-items:baseline;justify-content:center;gap:15px;min-height:31px}
+.optic-readout strong{font-size:1.7rem;letter-spacing:-.05em;color:var(--sand);font-variant-numeric:tabular-nums}
+#optic-range{color:#f1f0de;font-size:.82rem;font-variant-numeric:tabular-nums}
+.optic-readout small{display:block;color:#aeb8ae;font-size:.69rem;margin:4px 0 3px}
+.optic-actions{display:flex;gap:5px;position:absolute;right:max(15px,env(safe-area-inset-right));bottom:max(17px,env(safe-area-inset-bottom));pointer-events:auto;padding:3px;background:#111b19d9;border:1px solid #dbdfc960;border-radius:9px}
+.optic-actions button{border:0;background:transparent;min-width:38px;padding:4px 7px;font-size:.78rem;min-height:38px}
+.optic-actions button:hover:not(:disabled){background:#ecedcf29}.optic-actions button:disabled{opacity:.35;cursor:default}
+.quick #binocular-btn{display:flex;align-items:center;justify-content:center;gap:5px}
+.quick #binocular-btn svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+body.scoping #hud .where,body.scoping #hud .target,body.scoping #hud .stats,body.scoping #hud .quick{opacity:0;visibility:hidden}
+body.scoping #hud #compass,body.scoping #hud .tools{background:#0c1412;position:relative;z-index:4}
+body.scoping #hud .tools{z-index:5}body.scoping .topline{z-index:5}
+body.scoping #toast{bottom:100px}
+@media (max-width:790px) and (pointer:coarse){.optic-readout{bottom:max(68px,calc(env(safe-area-inset-bottom) + 55px))}.optic-actions{right:50%;transform:translateX(50%);bottom:max(11px,env(safe-area-inset-bottom))}.optic-actions button{min-height:43px;min-width:45px}body.scoping .touch{display:none}}
+@media (max-width:440px){.quick #binocular-btn span{display:none}.quick #binocular-btn{min-width:35px}.quick #binocular-btn svg{width:17px;height:17px}}
+body.photo .optic-readout,body.photo .optic-actions{display:none}

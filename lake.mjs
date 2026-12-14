@@ -3,7 +3,7 @@ import {outer,inner,lakeY,inLake,lakeDistance} from './lake-shore.mjs';
 const CENTER={x:-2648,z:3118}, X0=-2722,Z0=2980,X1=-2570,Z1=3255;
 const shader={
   name:'DolomiteLake',
-  uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},field:{value:null},time:{value:0},reflect:{value:1},sun:{value:null},mood:{value:0},rect:{value:null}},
+  uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},field:{value:null},time:{value:0},reflect:{value:1},sun:{value:null},mood:{value:0},rect:{value:null},refTexel:{value:null}},
   vertexShader:`
     uniform mat4 textureMatrix;
     varying vec4 refUv;
@@ -23,34 +23,52 @@ const shader={
     uniform vec3 sun;
     uniform vec4 rect;
     uniform float mood;
+    uniform vec2 refTexel;
     varying vec4 refUv;
     varying vec3 wpos;
+    float hashLake(vec2 p){
+      vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);
+    }
+    float shoreStone(vec2 p){
+      vec2 f=fract(p),i=floor(p);f=f*f*(3.-2.*f);
+      return mix(mix(hashLake(i),hashLake(i+vec2(1,0)),f.x),mix(hashLake(i+vec2(0,1)),hashLake(i+1.),f.x),f.y);
+    }
     void main(){
       vec2 p=wpos.xz;
       vec2 a=normalize(vec2(.89,.46)),b=normalize(vec2(-.42,.91)),c=normalize(vec2(.4,-.91));
-      float phase=dot(p,a)*1.96-time*1.13+.42*sin(dot(p,b)*.29+time*.21);
-      float phase2=dot(p,b)*4.3+time*.97;
-      float phase3=dot(p,c)*8.2-time*1.49;
-      vec2 dd=a*cos(phase)*.024+b*cos(phase2)*.015+c*cos(phase3)*.006;
+      float gust=.37+.63*smoothstep(.05,.83,.52+.25*sin(dot(p,b)*.105+time*.28)+.23*sin(dot(p,a)*.051-time*.17));
+      float phase=dot(p,a)*2.04-time*1.11+.71*sin(dot(p,b)*.26+time*.20);
+      float phase2=dot(p,b)*4.17+time*.95+.27*cos(p.x*.19-p.y*.12);
+      float phase3=dot(p,c)*9.1-time*1.44+.39*sin(dot(p,a)*1.1);
+      float phase4=dot(p,normalize(a+b))*16.8-time*2.17;
+      vec2 dd=(a*cos(phase)*.020+b*cos(phase2)*.011+c*cos(phase3)*.004+normalize(a+b)*cos(phase4)*.0017)*gust;
       vec3 N=normalize(vec3(-dd.x,1.,-dd.y));
       vec3 V=normalize(cameraPosition-wpos);
       float grazing=clamp(dot(N,V),0.,1.);
-      float f=.045+.955*pow(1.-grazing,5.);
+      float f=.021+.979*pow(1.-grazing,5.);
       vec2 uv=(p-rect.xy)/rect.zw;
       float depth=texture2D(field,uv).r;
-      vec3 bottom=mix(vec3(.187,.207,.146),vec3(.043,.146,.155),smoothstep(.03,.53,depth));
-      bottom=mix(bottom,vec3(.017,.076,.101),smoothstep(.19,1.,depth));
-      bottom*=.88+.10*sin(phase+phase2)*sin(phase3)+.04*cos(phase*.3);
-      bottom*=mix(1.,.83,mood);
-      vec3 reflected=mix(vec3(.31,.52,.71),vec3(.77,.57,.35),mood);
+      float shore=1.-smoothstep(.008,.20,depth);
+      float detail=shoreStone(p*5.6)*.63+shoreStone(p*16.3)*.37;
+      float detailWeight=1.-smoothstep(.11,.67,length(fwidth(p)));
+      vec3 nearColor=mix(vec3(.153,.143,.110),vec3(.30,.265,.165),detail*detailWeight+.38*(1.-detailWeight));
+      vec3 poolColor=vec3(.025,.116,.108);
+      vec3 bottom=mix(nearColor,poolColor,smoothstep(.018,.42,depth));
+      bottom=mix(bottom,vec3(.013,.066,.079),smoothstep(.28,1.,depth));
+      float sparkle=.77+.23*pow(.5+.5*sin(phase*.88+sin(phase2*.73))*cos(phase3*.77),2.);
+      bottom*=mix(1.,sparkle,.30+.53*shore*detailWeight);
+      bottom*=mix(1.,.84,mood);
+      vec3 reflected=mix(vec3(.33,.51,.67),vec3(.77,.57,.35),mood);
       if(reflect>.5){
         vec2 st=refUv.xy/refUv.w;
-        vec2 uv2=clamp(st+vec2(dd.x,-dd.y)*.12,vec2(.005),vec2(.995));
-        reflected=texture2D(tDiffuse,uv2).rgb*.90;
+        vec2 uv2=clamp(st+vec2(dd.x,-dd.y)*.12,vec2(.004),vec2(.996));
+        reflected=(texture2D(tDiffuse,uv2).rgb*.64+
+          (texture2D(tDiffuse,uv2+refTexel*.65).rgb+texture2D(tDiffuse,uv2-refTexel*.65).rgb)*.18)*.94;
       }
-      float glint=pow(max(0.,dot(normalize(V+sun),N)),115.);
-      vec3 tint=mix(bottom,reflected,.19+f*.78);
-      tint+=glint*(.48+.6*mood)*mix(vec3(1.,.93,.79),vec3(1.,.64,.31),mood);
+      vec3 H=normalize(V+sun);
+      float glint=pow(max(0.,dot(H,N)),mix(270.,86.,gust));
+      vec3 tint=mix(bottom,reflected,.125+f*.845);
+      tint+=glint*(.35+.5*mood)*mix(vec3(1.,.94,.82),vec3(1.,.68,.38),mood);
       gl_FragColor=vec4(tint,1.);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -71,14 +89,15 @@ export function createLake(THREE,scene,terrain,renderer,readSun){
   const field=new THREE.DataTexture(a,144,256);field.needsUpdate=true;field.minFilter=field.magFilter=THREE.LinearFilter;
   const u=water.material.uniforms;
   u.field.value=field;u.rect.value=new THREE.Vector4(X0,Z0,X1-X0,Z1-Z0);u.sun.value=new THREE.Vector3(-.55,.56,.48).normalize();
+  u.refTexel.value=new THREE.Vector2(1/480,1/380);
   scene.add(water);
   const superRender=water.onBeforeRender.bind(water), lastCam=new THREE.Vector3(Infinity,Infinity,Infinity), lastRot=new THREE.Quaternion();
-  let enabled=true,frame=0,lastFrame=-1;
+  let enabled=true,frame=0,lastFrame=-1,lastFov=-1,width=480,height=380;
   water.onBeforeRender=(r,s,c,...args)=>{
     if(!enabled||!water.visible)return;
-    const refresh=lastFrame<0||c.position.distanceToSquared(lastCam)>9||Math.abs(c.quaternion.dot(lastRot))<.9994||frame-lastFrame>2;
+    const refresh=lastFrame<0||c.position.distanceToSquared(lastCam)>9||Math.abs(c.quaternion.dot(lastRot))<.9994||Math.abs(c.fov-lastFov)>.06||frame-lastFrame>2;
     if(!refresh)return;
-    lastFrame=frame;lastCam.copy(c.position);lastRot.copy(c.quaternion);superRender(r,s,c,...args);
+    lastFrame=frame;lastFov=c.fov;lastCam.copy(c.position);lastRot.copy(c.quaternion);superRender(r,s,c,...args);
   };
   terrain.isWater=inLake;terrain.waterLevel=(x,z)=>inLake(x,z)?lakeY:null;
   // Choose a dry, gently graded shoreline point from an arc along the NW bank.
@@ -93,12 +112,16 @@ export function createLake(THREE,scene,terrain,renderer,readSun){
   }
   return {
     center:CENTER,start:p,contains:inLake,
-    update(t,camera){
-      camera=camera.position||camera;
-      frame++;u.time.value=t;water.visible=Math.hypot(camera.x-CENTER.x,camera.z-CENTER.z)<1400;
+    update(t,camera,binocular=false){
+      const pos=camera.position||camera;
+      frame++;u.time.value=t;water.visible=Math.hypot(pos.x-CENTER.x,pos.z-CENTER.z)<1600;
+      if(enabled&&water.visible){
+        const want=binocular?768:480;
+        if(width!==want){width=want;height=binocular?576:380;water.getRenderTarget().setSize(width,height);u.refTexel.value.set(1/width,1/height);lastFrame=-1;}
+      }
       const sun=readSun?.();if(sun?.target)u.sun.value.copy(sun.position).sub(sun.target.position).normalize();
     },
     setQuality(v){enabled=Boolean(v);u.reflect.value=enabled?1:0;lastFrame=-1;},
-    setMood(v){u.mood.value=v==='golden'?1:v==='overcast'?.12:0;}
+    setMood(v){u.mood.value=v==='golden'?1:v==='dawn'?.85:v==='overcast'?.10:0;}
   };
 }

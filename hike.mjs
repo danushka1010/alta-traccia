@@ -25,10 +25,11 @@ export function createHike(THREE, camera, terrain, canvas) {
   const cameraFloor=(x,z)=>Math.max(h(x,z),water(x,z));
   const state={x:0,y:0,z:0,vx:0,vy:0,vz:0,yaw:0,viewYaw:0,pitch:0,
     speed:0,grounded:true,firstPerson:true,renderFirstPerson:true,running:false,
-    distance:0,stride:0,slope:0,waterDepth:0,active:false};
+    distance:0,stride:0,slope:0,waterDepth:0,active:false,binocular:false,zoom:6,opticsBlend:0,opticalPower:1};
   let lookYaw=0,lookPitch=0,orbit=0,boom=0,desiredBoom=3.65,restorePitch=null;
   let eyeY=0, gait=0, lean=0, landing=0, vertical=0, grace=0, pendingJump=0;
   let padX=0,padZ=0,padRun=false,drag=null,lockPending=false,dead=false;
+  let opticalTime=0,opticalZoom=6,baseFov=finite(camera.fov,61),lastFov=camera.fov;
   const oldTouch=canvas.style.touchAction;
   canvas.style.touchAction='none';
 
@@ -143,10 +144,22 @@ export function createHike(THREE, camera, terrain, canvas) {
     return free;
   }
 
+  function lens(power){
+    state.opticalPower=power;
+    if(!Number.isFinite(camera.fov))return;
+    if(camera.fov!==lastFov)baseFov=camera.fov;
+    const fov=power===1?baseFov:Math.atan(Math.tan(baseFov*PI/360)/power)*360/PI;
+    if(Math.abs(fov-camera.fov)>1e-7){camera.fov=fov;camera.updateProjectionMatrix?.();}
+    lastFov=camera.fov;
+  }
   function advanceRig(dt,instant=false) {
     const s=state;
-    const blend=instant?1:ease(12,dt);
-    orbit=mix(orbit,s.firstPerson?0:1,blend);
+    opticalTime=instant?Number(s.binocular):clamp(opticalTime+dt*(s.binocular?1/.27:-1/.21),0,1);
+    opticalZoom=instant?s.zoom:mix(opticalZoom,s.zoom,ease(21,dt));
+    if(Math.abs(opticalZoom-s.zoom)<.00001)opticalZoom=s.zoom;
+    s.opticsBlend=smooth(opticalTime);
+    const blend=instant?1:ease(s.binocular?25:12,dt);
+    orbit=mix(orbit,s.firstPerson||s.binocular?0:1-s.opticsBlend,blend);
     if(orbit<.001)orbit=0;else if(orbit>.999)orbit=1;
     eyeY=instant?s.y:mix(eyeY,s.y,ease(s.grounded?21:38,dt));
     eyeY=clamp(eyeY,s.y-.11,s.y+.11);
@@ -158,12 +171,13 @@ export function createHike(THREE, camera, terrain, canvas) {
     if(instant)advanceRig(0,true);
     const a=s.viewYaw, cy=Math.cos(a),sy=Math.sin(a), cp=Math.cos(s.pitch),sp=Math.sin(s.pitch);
     const roll=Math.sin(s.stride)*gait;
-    const bob=(1-orbit)*(.020+.010*smooth((s.speed-1.9)/2.5))*gait*Math.cos(2*s.stride);
-    const side=.022*roll*(1-orbit);
+    const steady=1-.96*s.opticsBlend;
+    const bob=steady*(1-orbit)*(.020+.010*smooth((s.speed-1.9)/2.5))*gait*Math.cos(2*s.stride);
+    const side=steady*.022*roll*(1-orbit);
     // Looking at the boots inclines the neck and upper back, rather than
     // rotating in place over the hips and hiding both feet behind the knees.
-    const down=smooth((-s.pitch-.48)/.96)*(1-orbit);
-    const y=eyeY+mix(EYE,1.285,orbit)+bob-landing-.056*down;
+    const down=smooth((-s.pitch-.48)/.96)*(1-orbit)*(1-s.opticsBlend);
+    const y=eyeY+mix(EYE,1.285,orbit)+bob-landing*steady-.056*down;
     const ax=s.x+cy*side,az=s.z-sy*side;
     let fore=.10*(1-orbit)+(.195+.04*smooth(s.slope/.4))*down;
     if(fore>.101)fore=cameraClearance(ax,y,az,-sy,0,-cy,fore);
@@ -177,10 +191,21 @@ export function createHike(THREE, camera, terrain, canvas) {
     s.renderFirstPerson=boom<.58;
     const lift=(1-nearBody)*orbit*(EYE-1.285);
     camera.position.set(x+boom*dx,y+boom*dy+lift,z+boom*dz);
-    const cameraRoll=(lean*.006+.0025*roll)*(1-orbit);
+    const cameraRoll=steady*(lean*.006+.0025*roll)*(1-orbit);
     camera.rotation.set(s.pitch,a,cameraRoll,'YXZ');
+    lens(1+(opticalZoom-1)*s.opticsBlend*(1-smooth(boom/1.35)));
   }
 
+  function setBinocular(enabled){
+    if(dead)return false;
+    state.binocular=!!enabled;
+    if(state.binocular)pendingJump=0;
+    return state.binocular;
+  }
+  function setZoom(magnification){
+    if(!dead)state.zoom=clamp(finite(magnification,state.zoom),4,10);
+    return state.zoom;
+  }
   function setMove(strafe=0,forward=0,run=false) {
     padX=clamp(finite(strafe),-1,1);
     padZ=clamp(finite(forward),-1,1);
@@ -189,20 +214,23 @@ export function createHike(THREE, camera, terrain, canvas) {
   function clearInput() {keys.clear();setMove();drag=null;pendingJump=0;}
   function setLook(yaw,pitch,immediate=true) {
     lookYaw=angle(finite(yaw,lookYaw));
-    const target=clamp(finite(pitch,lookPitch),state.firstPerson?-1.545:-1.34,state.firstPerson?1.35:.68);
+    const first=state.firstPerson||state.binocular;
+    const target=clamp(finite(pitch,lookPitch),first?-1.545:-1.34,first?1.35:.68);
     if(immediate||Math.abs(target-lookPitch)>.00001)restorePitch=null;
     lookPitch=target;
     if(immediate){
       state.viewYaw=lookYaw;state.pitch=lookPitch;
-      if(state.firstPerson)state.yaw=lookYaw;
+      if(first)state.yaw=lookYaw;
       compose(0,true);
     }
   }
   function look(dx,dy,sensitivity=.0022) {
     if(!state.active)return;
-    setLook(lookYaw-finite(dx)*sensitivity,lookPitch-finite(dy)*sensitivity,false);
+    const scale=sensitivity/state.opticalPower;
+    setLook(lookYaw-finite(dx)*scale,lookPitch-finite(dy)*scale,false);
   }
   function toggleView() {
+    if(state.binocular){setBinocular(false);return state.firstPerson;}
     state.firstPerson=!state.firstPerson;
     if(!state.firstPerson){
       restorePitch=lookPitch;
@@ -214,9 +242,9 @@ export function createHike(THREE, camera, terrain, canvas) {
     }
     return state.firstPerson;
   }
-  function jump() {if(state.active)pendingJump=.115;}
+  function jump() {if(state.active&&!state.binocular)pendingJump=.115;}
   function reset(x=spawn.x,z=spawn.z) {
-    clearInput();
+    clearInput();setBinocular(false);
     const sx=clamp(finite(x,finite(spawn.x)),west,east),sz=clamp(finite(z,finite(spawn.z)),north,south);
     let px=sx,pz=sz,py=h(px,pz);
     gather(px,pz,true);
@@ -272,7 +300,7 @@ export function createHike(THREE, camera, terrain, canvas) {
     const s=state;
     const held=k=>keys.has(k)?1:0;
     const xLook=held('ArrowLeft')-held('ArrowRight'),yLook=held('ArrowUp')-held('ArrowDown');
-    if(xLook||yLook)setLook(lookYaw+xLook*dt*1.68,lookPitch+yLook*dt*1.28,false);
+    if(xLook||yLook)setLook(lookYaw+xLook*dt*1.68/s.opticalPower,lookPitch+yLook*dt*1.28/s.opticalPower,false);
     s.viewYaw=angle(s.viewYaw+angle(lookYaw-s.viewYaw)*ease(43,dt));
     s.pitch=mix(s.pitch,lookPitch,ease(39,dt));
     const side=held('KeyD')-held('KeyA')+padX;
@@ -281,7 +309,8 @@ export function createHike(THREE, camera, terrain, canvas) {
     const cy=Math.cos(s.viewYaw),sy=Math.sin(s.viewYaw);
     let dx=(side*cy-fwd*sy)/(mag||1), dz=(-side*sy-fwd*cy)/(mag||1);
     let speed=0;
-    s.running=!!(input>.05&&(padRun||held('ShiftLeft')||held('ShiftRight')));
+    const first=s.firstPerson||s.binocular;
+    s.running=!!(!s.binocular&&input>.05&&(padRun||held('ShiftLeft')||held('ShiftRight')));
     if(input){
       const span=.36;
       const gx=(h(s.x+span,s.z)-h(s.x-span,s.z))/(span*2);
@@ -297,16 +326,16 @@ export function createHike(THREE, camera, terrain, canvas) {
       }
       const uphill=Math.max(0,grade), descent=Math.max(0,-grade);
       const traction=1/(1+.86*uphill+.30*uphill*uphill+.48*Math.max(0,descent-.2));
-      const direction=s.firstPerson?1-.14*Math.abs(side)/(mag||1)-.28*Math.max(0,-fwd)/(mag||1):1;
-      speed=(s.running?4.65:1.85)*input*traction*direction*(1-.53*smooth(s.waterDepth/WADE));
-      if(!s.firstPerson&&Math.hypot(dx,dz)>.15){
+      const direction=first?1-.14*Math.abs(side)/(mag||1)-.28*Math.max(0,-fwd)/(mag||1):1;
+      speed=(s.binocular?.70:s.running?4.65:1.85)*input*traction*direction*(1-.53*smooth(s.waterDepth/WADE));
+      if(!first&&Math.hypot(dx,dz)>.15){
         const heading=Math.atan2(-dx,-dz);
         s.yaw=angle(s.yaw+angle(heading-s.yaw)*ease(13,dt));
       }
     }
-    if(s.firstPerson)s.yaw=s.renderFirstPerson?s.viewYaw:angle(s.yaw+angle(s.viewYaw-s.yaw)*ease(15,dt));
+    if(first)s.yaw=s.renderFirstPerson?s.viewYaw:angle(s.yaw+angle(s.viewYaw-s.yaw)*ease(15,dt));
     lean=mix(lean,clamp(side,-1,1),ease(8,dt));
-    const response=ease(s.grounded?(input?10:14):3,dt);
+    const response=ease(s.grounded?(s.binocular?17:input?10:14):3,dt);
     s.vx=mix(s.vx,dx*speed,response);
     s.vz=mix(s.vz,dz*speed,response);
     if(!input&&Math.hypot(s.vx,s.vz)<.008)s.vx=s.vz=0;
@@ -436,15 +465,22 @@ export function createHike(THREE, camera, terrain, canvas) {
     listen(canvas,name,e=>{if(drag?.id===e.pointerId)drag=null;});
   }
   listen(canvas,'wheel',e=>{
-    if(!state.active||state.firstPerson||e.ctrlKey||e.metaKey)return;
+    if(!state.active||e.ctrlKey||e.metaKey)return;
+    if(state.binocular){
+      e.preventDefault();
+      const pixels=finite(e.deltaY)*(e.deltaMode===1?34:e.deltaMode===2?125:1);
+      setZoom(state.zoom-clamp(pixels*.01,-1.2,1.2));
+      return;
+    }
+    if(state.firstPerson)return;
     e.preventDefault();
     desiredBoom=clamp(desiredBoom+clamp(e.deltaY*(e.deltaMode===1?.045:.0032),-.7,.7),1.4,6.5);
   },{passive:false});
   function dispose(){
-    setActive(false);dead=true;
+    setActive(false);setBinocular(false);state.opticsBlend=0;lens(1);dead=true;
     listeners.forEach(unlisten=>unlisten());listeners.length=0;
     canvas.style.touchAction=oldTouch;
   }
   reset();
-  return {update,state,setActive,setMove,setLook,look,pointer,toggleView,jump,reset,dispose};
+  return {update,state,setActive,setMove,setLook,look,pointer,toggleView,setBinocular,setZoom,jump,reset,dispose};
 }

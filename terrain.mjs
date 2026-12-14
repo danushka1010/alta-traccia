@@ -108,6 +108,11 @@ const terrainShade=`
     * smoothstep(.686,.913,gN.y+.115*gPatch);
   float gBeach = dolBed.z;
   float gTurf = gCover*(1.0-gTrail)*(1.0-gBeach);
+  // Narrow erosion runnels and longer stone fans break up the treeline.
+  vec2 gRunnelUV= vec2(gP.x*.87+gP.z*.34,gP.z*.87-gP.x*.34);
+  float gErode=texture2D(dolNoise,gRunnelUV*vec2(.00036,.000098)+gFine.rb*.008).r;
+  float gTalus=smoothstep(.286,.735,1.-gN.y)*smoothstep(2260.,2530.,gP.y+190.*gPatch);
+  gTurf*=1.-smoothstep(.48,.73,gErode)*(.26+.65*gTalus);
   float gWall = (1.0-smoothstep(.455,.842,gN.y+.092*gFine.r))*(1.0-gTrail);
   vec3 gNorm = vec3(0.0);
   vec3 gCol = vec3(0.0);
@@ -155,29 +160,42 @@ const terrainShade=`
     // Dolostone strata cross adjacent wall facets, including the saddle between
     // Cima Grande and Cima Ovest. The second scale interrupts visible repetition.
     float gPlane = smoothstep(.26,.74,abs(gN.x)/(abs(gN.x)+abs(gN.z)+.001));
-    float gBedY = gP.y+gP.x*.041+gP.z*.024+gBroad.g*5.9+gFine.r*1.54;
-    vec2 gUvX = vec2(gP.z+gFine.g*2.3,gBedY);
-    vec2 gUvZ = vec2(gP.x+gFine.b*2.3,gBedY);
-    vec2 gLayerScale = vec2(.0062,.0088);
-    vec2 gStoneScale = vec2(.038,.025);
-    vec3 gFaceX = texture2D(dolStone,gUvX*gStoneScale).rgb;
-    vec3 gFaceZ = texture2D(dolStone,gUvZ*gStoneScale).rgb;
+    // Layer joints are an independent geological coordinate. Their widths,
+    // tilt and exposed lip recur across different wall aspects, not by UV tile.
+    float gBedY = gP.y+gP.x*.054+gP.z*.030+gBroad.g*7.1+gFine.r*2.2;
+    vec2 gUvX = vec2(gP.z+gFine.g*4.7+gBroad.b*17.0,gBedY);
+    vec2 gUvZ = vec2(gP.x+gFine.b*4.7+gBroad.r*17.0,gBedY);
+    vec2 gStoneScale = vec2(.047,.041);
+    vec2 gX = gUvX*gStoneScale, gZ=gUvZ*gStoneScale;
+    vec3 gFaceX = texture2D(dolStone,gX).rgb;
+    vec3 gFaceZ = texture2D(dolStone,gZ).rgb;
     vec3 gFace = mix(gFaceZ,gFaceX,gPlane);
-    float gBandsX = texture2D(dolStrata,gUvX*gLayerScale).g;
-    float gBandsZ = texture2D(dolStrata,gUvZ*gLayerScale).g;
-    float gBand = mix(gBandsZ,gBandsX,gPlane);
-    float gHard = mix(gFace.g,gFace.r,.31)-.51;
-    float gBedding = clamp((gBand-.32)*1.16+gHard*.65+.071*gFine.b+.05*gBroad.b,-.38,.39);
-    float gOchre = clamp(.36+.65*gBroad.x+.48*gFine.y+gHard,0.,1.);
-    vec3 gCliff = mix(vec3(.30,.294,.288),vec3(.432,.354,.273),gOchre);
-    gCliff *= max(.27,1.+gBedding*2.04);
-    vec2 gFaceNX = texture2D(dolStoneN,gUvX*gStoneScale).rg*2.-1.;
-    vec2 gFaceNZ = texture2D(dolStoneN,gUvZ*gStoneScale).rg*2.-1.;
-    vec3 gRidge = mix(vec3(gFaceNZ,0.),vec3(0.,gFaceNX.y,gFaceNX.x),gPlane);
-    // Slight angularity across the big ledges, continuous micro relief below.
+    vec2 gLayer = vec2(mix(gUvZ.x,gUvX.x,gPlane)*.0071,gBedY*.0103);
+    float gBand = texture2D(dolStrata,gLayer+vec2(.2*gBroad.b,.047*gFine.g)).g;
+    float gLvl = (gBedY+1.1*sin(gBedY*.061))/18.4;
+    float gRow = floor(gLvl), gPhase=fract(gLvl);
+    float gUnit = texture2D(dolNoise,vec2((gRow+.5)/256., 37.5/256.)).b;
+    float gEdgeAA = min(.22,max(.019,fwidth(gLvl)*.74));
+    float gJoint = smoothstep(.70+gUnit*.19-gEdgeAA,.70+gUnit*.19+gEdgeAA,gPhase)
+                   *(1.-smoothstep(.97-gEdgeAA,.97+gEdgeAA,gPhase));
+    float gShelf = smoothstep(.062-gEdgeAA,.062+gEdgeAA,gPhase)*
+                   (1.-smoothstep(.18+gUnit*.12-gEdgeAA,.18+gUnit*.12+gEdgeAA,gPhase));
+    float gExpose=smoothstep(.255,.685,gErode+.21*gFine.b+.20*gBroad.x);
+    float gHard = mix(gFace.g,gFace.r,.25)-.52;
+    float gOccl = .21*gJoint*(.28+.72*gExpose)+.22*max(0.,.33-gBand)+.09*max(0.,-gHard);
+    float gBedding = clamp((gBand-.32)*.63+gHard*.85+.10*gFine.b+.095*gBroad.b,-.42,.41);
+    float gOchre = clamp(.28+.72*gBroad.x+.38*gFine.y+.48*gHard+gUnit*.20,0.,1.);
+    vec3 gCliff = mix(vec3(.251,.262,.277),vec3(.421,.350,.271),gOchre);
+    gCliff *= max(.24,1.+gBedding*1.68+.14*gShelf*gExpose-gOccl);
+    vec2 gFaceNX = texture2D(dolStoneN,gX).rg*2.-1.;
+    vec2 gFaceNZ = texture2D(dolStoneN,gZ).rg*2.-1.;
+    vec3 gRidge = mix(vec3(gFaceNZ.x*sign(gN.z),gFaceNZ.y,0.),vec3(0.,gFaceNX.y,-gFaceNX.x*sign(gN.x)),gPlane);
+    gRidge.y+=.235*(gShelf-.70*gJoint)*(.32+.68*gExpose);
+    // Retain the angular facets of weathered faces and brighten raised layers
+    // when sunlit via the actual lighting normal, rather than baked highlights.
     vec3 gCut = gFacet*sign(dot(gN,gFacet));
-    gN = normalize(mix(gN,gCut,.19*gWall));
-    gNorm = mix(gNorm,gRidge*.76,gWall);
+    gN = normalize(mix(gN,gCut,(.17+.17*gExpose)*gWall));
+    gNorm = mix(gNorm,gRidge*.81,gWall);
     gCol = mix(gCol,gCliff,gWall);
   }
   // Seasonal high shaded pockets. Avoid snow where the route was graded.
@@ -224,7 +242,7 @@ async function makeMaterial(T){
       .replace('#include <color_fragment>',terrainShade)
       .replace('#include <normal_fragment_maps>',terrainNormal);
   };
-  m.customProgramCacheKey=()=> 'dolomites-limestone-r4';
+  m.customProgramCacheKey=()=> 'dolomites-limestone-r5';
   m.addEventListener('dispose',()=>{for(const t of Object.values(textures))t.value.dispose();});
   return m;
 }

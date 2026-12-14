@@ -6,7 +6,7 @@
  * revisits identical plants, irrespective of quality level or walking speed.
  */
 const TAU = 2 * Math.PI;
-const { sin, cos, floor, abs, max, min, hypot } = Math;
+const { sin, cos, floor, abs, max, min, hypot, atan2 } = Math;
 const sat = a => max(0, min(1,a));
 const mix = (a,b,t) => a+(b-a)*t;
 const smooth = (a,b,x) => { const t=sat((x-a)/(b-a)); return t*t*(3-2*t); };
@@ -52,10 +52,10 @@ function masks(T) {
   const asTexture=(ctx)=>{
     if(!ctx)return null;
     const map=new T.CanvasTexture(ctx.canvas);
-    map.anisotropy=2;map.colorSpace=T.NoColorSpace;return map;
+    map.anisotropy=4;map.colorSpace=T.NoColorSpace;return map;
   };
   const r=rng(8213), value=c=>'rgb('+c+','+c+','+c+')';
-  const lawn=make(320,192), sprig=make(300,320), tree=make(400,768);
+  const lawn=make(320,192), sprig=make(320,352), tree=make(384,640), spruce=make(384,640), pine=make(384,640);
   if (lawn) {
     // Fine fescue, folded oat grass and a handful of dried seedheads.
     const c=lawn;
@@ -80,6 +80,7 @@ function masks(T) {
   }
   if(sprig) {
     const c=sprig;
+    c.save();c.scale(320/300,352/320);
     const twig=(x,y,angle,length,base)=>{
       const dx=sin(angle),dy=-cos(angle), n=max(4,floor(length*.46));
       c.strokeStyle=value(base*.55);c.lineWidth=2+r()*2.2;
@@ -107,52 +108,93 @@ function masks(T) {
     }
     twig(150,68,.02,58,210);
     // A narrow bark sample, referenced only by the trunk vertices.
-    c.fillStyle='#eee8db'; c.fillRect(0,0,10,320);
+    // Variegated bark strip: rods use this UV column, not the foliage alpha.
+    c.fillStyle='#f0e3d3'; c.fillRect(0,0,10,320);
+    for(let k=0;k<520;k++){
+      const lit=(10+floor(57*r())).toString();
+      c.fillStyle='rgba('+lit+','+lit+','+lit+','+(.15+.5*r())+')';
+      const u=r()*9,v=r()*320,w=.14+r()*.9,l=.5+r()**2*26;
+      c.fillRect(u,v,w,l);
+    }
+    c.restore();
   }
   if(tree && sprig) {
-    const c=tree;
-    c.fillStyle='#78634a';c.beginPath();c.moveTo(191,768);
-    c.lineTo(204,7);c.lineTo(209,768);c.fill();
-    // A single distant tree is a projection of many independently lit whorls.
+    // Crown masks are synthesized from overlapping, individually shaded
+    // needles. Three profiles read differently even through binoculars:
+    // larch's open irregular branches, spruce's pendants, pine's raised crown.
     const needleTones=Array.from({length:6},(_,i)=>{
-      const ctx=make(300,320);
-      ctx.drawImage(sprig.canvas,11,0,289,320,0,0,300,320);
+      const ctx=make(320,352);
+      ctx.drawImage(sprig.canvas,12,0,308,352,0,0,320,352);
       ctx.globalCompositeOperation='source-atop';
-      ctx.fillStyle='rgba(0,0,0,'+(.39-i*.078)+')';
-      ctx.fillRect(0,0,300,320);
+      ctx.fillStyle='rgba(0,0,0,'+(.35-i*.07)+')';
+      ctx.fillRect(0,0,320,352);
       return ctx.canvas;
     });
-    for(let i=0;i<39;i++){
-      const t=i/39, y=666-640*t, w=(138+27*sin(t*4.5))*Math.pow(1-t,.76)+10;
-      for(let j=0;j<9;j++){
-        const a=TAU*(j/9+.21*r());
-        const dx=w*(.53+r()*.66)*cos(a);
-        const dy=w*(.09+r()*.35+sin(a)*.27)-(6+22*t);
-        const len=hypot(dx,dy), angle=Math.atan2(dx,-dy);
-        const needles=needleTones[floor(4.93*r()+t)];
-        c.save();c.translate(200+r()*11-5,y+r()*17);c.rotate(angle);
-        const h=.34*len+7+r()*14;
-        c.drawImage(needles,-h*.5,-len,h,len+4);c.restore();
+    [tree,spruce,pine].forEach((c,species)=>{
+      const rr=rng(712+species*987), W=c.canvas.width,H=c.canvas.height;
+      const sway=species===2?.10:species===0?.034:-.018;
+      const center=t=>W*(.5+t*t*sway+.029*sin(t*3.4+species));
+      const trunk=c.createLinearGradient(W*.44,0,W*.52,0);
+      trunk.addColorStop(0,'#60442e');trunk.addColorStop(1,'#af9070');
+      c.fillStyle=trunk;c.beginPath();c.moveTo(center(0)-7,H);
+      c.quadraticCurveTo(center(.5)-4,H*.5,center(1),7);
+      c.quadraticCurveTo(center(.5)+5,H*.5,center(0)+7,H);c.fill();
+      const levels=species===2?34:39;
+      for(let i=0;i<levels;i++){
+        const t=i/levels, a=species===2?.29:species===0?.12:.065;
+        const y=H*(1-a-t*(.982-a)), b=1-t;
+        const width=(species===2?(.053+.34*sin(.24+b*2.33)*b**.4):
+          species===1?(.07+.345*b**1.12):(.05+.31*b**.66))*W*(.86+.25*rr());
+        const n=species===1?8:species===0?7:6;
+        for(let j=0;j<n;j++){
+          const a=TAU*(j/n+.3*rr())+i*.73;
+          const dx=width*(.38+rr()*.85)*cos(a);
+          const drop=species===1?width*.32:species===2?-width*.34:-width*.13;
+          const dy=drop+width*(.04+.17*rr()+sin(a)*.26)-6;
+          const len=hypot(dx,dy), angle=atan2(dx,-dy);
+          const needles=needleTones[floor(4.78*rr()+t)];
+          c.save();c.translate(center(t)+rr()*10-5,y+rr()*17);c.rotate(angle);
+          const span=(species===0?.25:species===1?.49:.38)*len+7+rr()*10;
+          c.drawImage(needles,-span*.5,-len,span,len+8);c.restore();
+          if(species===1&&j%2&&i<levels*.82){
+            // Pendulous secondary spruce shoot, distinct from its main whorl.
+            c.save();c.translate(center(t)+dx*.74,y+dy*.74);c.rotate(3.13+.42*cos(a));
+            const d=width*(.19+.15*rr());
+            c.drawImage(needles,-d*.22,-d,d*.44,d+3);c.restore();
+          }
+        }
       }
-    }
-    c.drawImage(sprig.canvas,11,0,289,320,190,2,24,58);
+      c.drawImage(needleTones[5],center(.99)-12,2,24,54);
+    });
   }
 
-  const N=256, data=new Uint8Array(N*N*4);
+  // Separate rough mineral colour and bump channels. Height reflects bedding
+  // planes and pits rather than the surface pigment/lichen on top of them.
+  const N=256, data=new Uint8Array(N*N*4), relief=new Uint8Array(N*N*4);
   for(let x=0;x<N;x++) for(let z=0;z<N;z++){
-    const u=x/N, v=z/N;
-    const grain=noise(u*38,v*38,812), vein=noise(u*7,v*12,61);
-    const strata=sin((v+vein*.26+u*.34+grain*.022)*55);
-    const p=4*(z*N+x), moss=smooth(.67,.94,noise(u*6,v*5,744)+(.5-grain)*.14);
-    const b=201+28*(vein-.5)+35*(grain-.5)+43*(r()-.5)
-       +19*max(0,strata-.55)-moss*57-(r()<.028?47*r():0);
-    data[p]=min(255,b+4);data[p+1]=min(255,b+moss*6);data[p+2]=min(255,b-4-moss*16);data[p+3]=255;
+    const u=x/N,v=z/N, p=4*(z*N+x);
+    const pebble=noise(u*31,v*25,511), weather=noise(u*7,v*12,61);
+    const sand=noise(u*103,v*101,515), grit=r()-.5;
+    const bend=noise(u*3,v*4,123)*.17+noise(u*19,v*23,54)*.013;
+    const bedding=sin((v+.69*u+bend)*79), fissure=smooth(.95,.995,sin((v+.57*u+weather*.095)*47));
+    const lichen=smooth(.61,.88,noise(u*6,v*5,744)+.28*(pebble-.5))*
+          smooth(.21,.72,.59*pebble+.41*sand), oxide=smooth(.58,.95,noise(u*7,v*14,903));
+    const salt=smooth(.53,.88,powder(pebble,sand))*.83;
+    const b=190+29*(weather-.5)+41*(pebble-.5)+23*grit+20*salt+10*bedding
+            -fissure*40-lichen*37-(sand<.16?26:0), bh=135+49*(pebble-.5)+39*(sand-.5)+30*grit+18*bedding-fissure*78;
+    data[p]=min(255,b+6+oxide*18);data[p+1]=min(255,b+lichen*10);data[p+2]=min(255,b-oxide*27-lichen*23);data[p+3]=255;
+    relief[p]=relief[p+1]=relief[p+2]=max(0,min(255,bh));relief[p+3]=255;
   }
-  const stone=new T.DataTexture(data,N,N,T.RGBAFormat);
-  stone.colorSpace=T.SRGBColorSpace;stone.wrapS=stone.wrapT=T.RepeatWrapping;
-  stone.magFilter=T.LinearFilter;stone.minFilter=T.LinearMipmapLinearFilter;
-  stone.generateMipmaps=true;stone.anisotropy=4;stone.needsUpdate=true;
-  return {lawn:asTexture(lawn),sprig:asTexture(sprig),tree:asTexture(tree),stone};
+  function powder(a,b){return .45*a+.55*b;}
+  function makeRock(bytes,colour){
+    const tex=new T.DataTexture(bytes,N,N,T.RGBAFormat);
+    tex.colorSpace=colour?T.SRGBColorSpace:T.NoColorSpace;tex.wrapS=tex.wrapT=T.RepeatWrapping;
+    tex.magFilter=T.LinearFilter;tex.minFilter=T.LinearMipmapLinearFilter;
+    tex.generateMipmaps=true;tex.anisotropy=8;tex.needsUpdate=true;
+    return tex;
+  }
+  const stone=makeRock(data,true),stoneRelief=makeRock(relief,false);
+  return {lawn:asTexture(lawn),sprig:asTexture(sprig),tree:asTexture(tree),spruce:asTexture(spruce),pine:asTexture(pine),stone,stoneRelief};
 }
 
 // Indexed geometry writer. Vegetation normals are bent up and out: a needle
@@ -193,14 +235,16 @@ function geometry(T) {
   return {put,idx,tri,plane,rod,finish};
 }
 
-function blades(T) {
-  const m=geometry(T),r=rng(319);
-  for(let i=0;i<11;i++){
-    const a=r()*TAU, h=.45+r()*.68, spread=.11+r()*.63;
-    const foot=polar(a,r()*.21,-.11), dx=polar(a,spread);
+function blades(T,form=0) {
+  const m=geometry(T),r=rng(319+form*751);
+  const length=form===1?.7:form===2?1.28:1;
+  const width=form===1?1.42:form===2?.61:1;
+  for(let i=0;i<(form===2?8:11);i++){
+    const a=r()*TAU, h=length*(.36+r()*.69), spread=.11+(form===1?.98:.61)*r();
+    const foot=polar(a,r()*.26,-.13), dx=polar(a,spread);
     const mid=plus(plus(foot,mul(dx,.27)),[0,h*.62,0]);
     const tip=plus(plus(foot,dx),[0,h*(1-spread*.27),0]);
-    const rad=polar(a+1.57+r()*1.2-.6,.018+r()*.018);
+    const rad=polar(a+1.57+r()*1.2-.6,width*(.013+r()*.020));
     const N=norm(polar(a,.45,.78)), tone=.62+r()*.51;
     const root=grey(.18*tone), body=grey(.82*tone), top=mul([1.2,1.06,.86],tone);
     const j=m.put(sub(foot,rad),N,root,0,0,0);
@@ -209,6 +253,17 @@ function blades(T) {
     m.put(sub(mid,mul(rad,.67)),N,body,0,.54,.016);
     m.put(tip,N,top,.5,1,.09);
     m.idx.push(j,j+1,j+2,j,j+2,j+3,j+3,j+2,j+4);
+    if(form===2&&i<4){
+      // The dry inflorescence is detached from the leaf silhouette above it.
+      const panicle=plus(tip,polar(a,.063,.255+r()*.15));
+      m.plane(mid,panicle,mul(rad,.38),mul(rad,.19),body,mul(top,1.19),N,.086);
+      for(let k=0;k<5;k++){
+        const u=(k+r()*.55)*.158,base=blend(tip,panicle,.2+.75*u);
+        const seed=plus(base,polar(a+(k%2?2:-2),.025+.055*(1-u),.024+r()*.029));
+        const tint=mul([1.78,1.52,.97],.61+r()*.43);
+        m.tri(base,plus(seed,mul(rad,1.24)),plus(seed,[0,.056+.019*r(),0]),body,tint,top,N,.091);
+      }
+    }
   }
   return m.finish();
 }
@@ -245,16 +300,21 @@ function flowers(T,type) {
   }
   return m.finish();
 }
-function fragment(T,seed,big){
+function fragment(T,seed,big,shape=0){
   const m=geometry(T),r=rng(seed), count=big?9:6;
+  const flat=shape===1, split=shape===2;
   const rings=[], rim=[];
   for(let i=0;i<count;i++)rim.push([TAU*(i+.45*r())/count,.43+r()*.18]);
   for(let j=0;j<(big?4:2);j++){
     const pts=[];
     for(let i=0;i<count;i++){
       const [a,w]=rim[i], k=big?[.76,1,.85,.5][j]:[1,.72][j];
-      const h=(big?[-.34,-.035,.24,.41][j]:[-.24,.26][j])+(r()-.5)*.169;
-      pts.push(plus(polar(a+(r()-.5)*.11,w*k*(.77+.35*r()),h),[h*.21,0,-h*.09]));
+      const h=(big?[-.34,-.035,.24,.41][j]:[-.24,.26][j])+(r()-.5)*.169,
+        textureRidge=split?abs(cos(a*1.7+.17))*.08:0;
+      const chunk=polar(a+(r()-.5)*.13,w*k*(.77+.35*r()),h);
+      chunk[1]+=(split?chunk[0]*.27:0)+textureRidge;
+      if(flat){chunk[0]*=1.2;chunk[1]*=.54;chunk[2]*=.64;}
+      pts.push(plus(chunk,[h*.21,0,-h*.09]));
     }
     rings.push(pts);
   }
@@ -264,15 +324,15 @@ function fragment(T,seed,big){
     if(center[0]*N[0]+center[1]*N[1]+center[2]*N[2]<0){N=mul(N,-1);[b,c]=[c,b];}
     const shade=.82+r()*.24;
     for(const p of [a,b,c]){
-      const ao=shade*mix(.43,1.09,smooth(-.21,.33,p[1]));
-      m.idx.push(m.put(p,norm(blend(N,norm(p),big?.28:.12)),grey(ao),
+      const ao=shade*mix(.59,1.08,smooth(-.14,.33,p[1]));
+      m.idx.push(m.put(p,norm(blend(N,norm(p),big?(flat?.085:.17):.12)),grey(ao),
         .52+p[0]+.41*p[1]+.24*p[2],.51+p[2]-.64*p[1]-.17*p[0],0));
     }
   }
   for(let i=0;i<count;i++){
     const j=(i+1)%count;
-    facet([.08,big?.43:.32,-.058],rings.at(-1)[i],rings.at(-1)[j]);
-    facet([0,-.38,0],rings[0][i],rings[0][j]);
+    facet([.08,flat?.244:big?.43:.32,-.058],rings.at(-1)[i],rings.at(-1)[j]);
+    facet([0,flat?-.195:-.38,0],rings[0][i],rings[0][j]);
     for(let k=1;k<rings.length;k++){
       const b=rings[k-1],t=rings[k];facet(b[i],t[i],t[j]);facet(t[j],b[j],b[i]);
     }
@@ -280,32 +340,51 @@ function fragment(T,seed,big){
   return m.finish();
 }
 
-function crown(T,bush=false) {
-  const m=geometry(T), r=rng(bush?92:55);
-  const bark=[.205,.124,.059];
+function crown(T,form=0) {
+  const m=geometry(T), r=rng(55+form*81),bush=form===-1;
+  const bush2=form===-2, low=bush||bush2;
+  const bark=[.227,.149,.076], lean=form===2?.068:form===0?.022:0;
   // A separate trunk, radial woody limbs and two twisted sprays per branch
   // keep the outline volumetric when looking up or walking between the trees.
-  if(!bush) m.rod([0,-.082,0],[.004,1,.009],.016,.0016,bark,8,.014);
-  const levels=bush?3:16;
+  if(!low){
+    const trunk=t=>[lean*t*t,t,.011*sin(t*4+form)];
+    let base=-.082;
+    for(let k=0;k<5;k++){
+      const tip=(k+1)*.2;
+      m.rod(trunk(base),trunk(tip),.018*(1-base*.95),.018*(1-tip*.95),bark,7,.014);
+      base=tip;
+    }
+    for(let k=0;k<5;k++){
+      const a=k*2.4+form;
+      m.rod(trunk(.032),polar(a,.038+.032*r(),-.04),.008,.0018,bark,4,.014);
+    }
+  }
+  const levels=low?3:form===1?13:12;
   for(let k=0;k<levels;k++){
-    const t=k/levels, count=bush?5:(k%3===1?6:5);
-    const y=bush?.035:(.122+.856*t);
+    const t=k/levels, count=low?5:(k%4===1?6:5);
+    const y=low?.022:form===2?(.32+.66*t):form===1?(.068+.91*t):(.131+.845*t);
     for(let j=0;j<count;j++){
       const a=j*TAU/count+k*2.39+r()*.9;
-      const length=(bush?.57-.34*t:.206*(1-.856*t))*(.65+r()*.67);
-      const root=bush?polar(a,.06,-.11):[.004*t,y+r()*.041,.009*t];
-      const rise=bush?.45+t*.42+r()*.29:.012+t*.036-.44*length+r()*.087;
+      const length=(bush?.62-.37*t:bush2?.62-.45*t:
+        form===2?(.08+.18*sin(.51+(1-t)*2.95)):form===1?.244*(1-.94*t):.216*(1-.844*t))*(.62+r()*.72);
+      const root=low?polar(a,.06,-.11):[lean*t*t,y+r()*.041,.011*sin(y*4+form)];
+      const rise=low?(bush?.45:.29)+t*.39+r()*.22:form===2?.028+r()*.101:
+        form===1?-.42*length+r()*.077:.012+t*.036-.23*length+r()*.091;
       const tip=plus(root,polar(a,length,rise));
-      const elbow=plus(root,polar(a,length*.41,rise*.43-(bush?.013:length*.16)));
-      if(!bush&&k<6&&j%2===0) m.rod(root,elbow,.0038,.0012,bark,3,.014);
-      const n=norm(polar(a,bush?.39:.47,.92));
-      const side=polar(a+1.57,bush?.249:length*.31+.012);
-      const up=mul(norm(cross(norm(sub(tip,elbow)),norm(side))),bush?.179:.024+length*.22);
-      const foot=blend(root,elbow,bush?.23:.019);
+      const elbow=plus(root,polar(a,length*.41,rise*.43-(low?.013:length*.16)));
+      if(!low&&k<6&&j%2===0) m.rod(root,elbow,.0038,.0012,bark,3,.014);
+      const n=norm(polar(a,low?.39:.47,.92));
+      const side=polar(a+1.57,low?.242:length*(form===1?.39:.3)+.011);
+      const up=mul(norm(cross(norm(sub(tip,elbow)),norm(side))),low?.161:.023+length*.21);
+      const foot=blend(root,elbow,low?.23:.019);
       const body=grey(.48+r()*.27+t*.17), high=mul([1.4,1.4,1.21],.86+r()*.4);
       m.plane(foot,tip,mul(side,.81),side,body,high,n,.006,.039);
       m.plane(foot,tip,plus(mul(side,.19),up),plus(mul(side,-.17),mul(up,.84)),
         body,high,n,.006,.039);
+      if(form===1&&j%2&&t<.78) {
+        const tail=plus(tip,polar(a,.011,-.055*(1-t)));
+        m.plane(blend(elbow,tip,.59),tail,mul(side,.64),mul(side,.39),body,high,n,.006,.039);
+      }
     }
   }
   return m.finish();
@@ -371,12 +450,13 @@ function shorelineLarch(T){
   return m.finish();
 }
 
-function distantTree(T) {
+function distantTree(T,form=0) {
   const m=geometry(T);
-  for(let i=0;i<2;i++){
-    const rad=polar(i*1.57,.257),N=norm(polar(i*1.57+.76,.27,.95));
-    m.plane([0,-.049,0],[0,1,0],rad,rad,grey(.59),grey(1.73),N);
-  }
+  // At binocular distance a high-coverage cylindrical crown card is cleaner
+  // than two intersecting cards, which make a false split trunk. The shader
+  // turns its horizontal axis toward the view without moving the roots.
+  const rad=[form===2?.365:.333,0,0],N=norm([.08,.96,.23]);
+  m.plane([0,-.068,0],[0,1,0],rad,rad,grey(.80),grey(1.46),N);
   return m.finish();
 }
 
@@ -393,19 +473,37 @@ function installShader(mat, opt, shared) {
       uniform float ecoClock;
       uniform vec4 ecoRanges;
       attribute float sway;
-      varying float vEcoMix;
+      varying float vEcoOpacity;
     `+shader.vertexShader.replace('#include <begin_vertex>',`
       #include <begin_vertex>
       vec2 ecoXZ=instanceMatrix[3].xz;
       float ecoDist=distance(ecoViewer,ecoXZ);
       float ecoEdge=1.-smoothstep(ecoRanges.x,ecoRanges.y,ecoDist);
-      vEcoMix=smoothstep(ecoRanges.z,ecoRanges.w,ecoDist);
+      vEcoOpacity=1.;
+      ${opt.tree?`
+        // Stable whole-tree LOD: this seed and distance are independent of
+        // camera FOV and viewport pixels. Do not stipple close needles.
+        float treeSeed=fract(sin(dot(ecoXZ,vec2(12.9898,78.233)))*43758.5453);
+        float swapAt=mix(ecoRanges.z,ecoRanges.w,.06+.88*treeSeed);
+        float ecoFar=step(swapAt,ecoDist);
+      `:''}
+      ${opt.tree==='far'?`
+        vec2 toEye=normalize(cameraPosition.xz-ecoXZ+vec2(.0001,.00007));
+        vec2 axis=vec2(toEye.y,-toEye.x);
+        axis=normalize(axis+.085*vec2(.78,-.191)*sin(treeSeed*61.553));
+        vec2 intoWorld=vec2(dot(axis,normalize(instanceMatrix[0].xz)),dot(axis,normalize(instanceMatrix[2].xz)));
+        transformed.xz=intoWorld*transformed.x*mix(-1.,1.,step(.45,treeSeed));
+        vEcoOpacity=ecoFar*smoothstep(.04,.82,ecoEdge);
+      `:opt.tree==='near'?`
+        vEcoOpacity=1.-ecoFar;
+      `:''}
+
       ${opt.wave?`
         float ecoGust=sin(dot(ecoXZ,vec2(.42,.31))+ecoClock*1.6)
                    +.44*sin(dot(ecoXZ,vec2(1.96,-.89))+ecoClock*2.43);
         transformed.xz+=vec2(1.,.41)*sway*ecoGust;
       `:''}
-      transformed*=ecoEdge;
+      transformed*=${opt.tree?'step(.0005,vEcoOpacity)':'ecoEdge'};
     `);
     if(opt.upright&&!mat.isMeshDepthMaterial) shader.fragmentShader=shader.fragmentShader
       .replace('#include <map_fragment>',`
@@ -420,14 +518,14 @@ function installShader(mat, opt, shared) {
           normal *= faceDirection;
         #endif
       `);
-    if(opt.tree) shader.fragmentShader='varying float vEcoMix;\n'+shader.fragmentShader.replace(
+    if(opt.tree==='far') shader.fragmentShader='varying float vEcoOpacity;\n'+shader.fragmentShader.replace(
         '#include <alphatest_fragment>',`
           #include <alphatest_fragment>
           float ecoDither=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
-          if(ecoDither${opt.tree==='far'?'>=':'<'}vEcoMix)discard;
+          if(ecoDither>=vEcoOpacity)discard;
         `);
   };
-  const id=['eco3',!!opt.wave,!!opt.upright,opt.tree||'-'].join(':');
+  const id=['eco4',!!opt.wave,!!opt.upright,opt.tree||'-'].join(':');
   mat.customProgramCacheKey=()=>id;
 }
 
@@ -481,7 +579,7 @@ export function createEcology(T,scene,terrain){
     const props={map:o.map||null,vertexColors:true,side:o.upright?T.DoubleSide:T.FrontSide,
       alphaTest:o.cutoff??0};
     const mat=o.crag?new T.MeshStandardMaterial({...props,roughness:.95,metalness:0,
-      bumpMap:art.stone,bumpScale:.018}):new T.MeshLambertMaterial(props);
+      bumpMap:art.stoneRelief,bumpScale:.027}):new T.MeshLambertMaterial(props);
     mat.name='Alpine '+id;
     installShader(mat,o,shared);
     const mesh=new T.InstancedMesh(g,mat,size);
@@ -499,24 +597,32 @@ export function createEcology(T,scene,terrain){
     return id;
   }
   const fineIds=[
-    batch('fescue',blades(T),7100,{upright:true,wave:true}),
-    batch('shingle',fragment(T,74,false),4300),
+    ...[0,1,2].map((i)=>batch(['fescue','sedge','oatgrass'][i],blades(T,i),2850,{upright:true,wave:true})),
+
+    batch('shingle',fragment(T,74,false,1),2750),
     ...['edelweiss','arnica','gentian'].map((id,i)=>batch(id,flowers(T,i),230,{upright:true,wave:true}))
   ];
   const fieldIds=[
     batch('sward',carpet(T),12500,{upright:true,map:art.lawn,cutoff:.22,wave:true}),
-    batch('scree',fragment(T,12,false),4700,{map:art.stone})
+    batch('scree',fragment(T,12,false,2),3950,{map:art.stone})
   ];
   const slopeIds=[
-    batch('dolostone',fragment(T,403,true),1900,{map:art.stone,crag:true,cast:true}),
-    batch('limestone',fragment(T,819,true),1600,{map:art.stone,crag:true,cast:true}),
-    batch('mugo',crown(T,true),1300,{upright:true,map:art.sprig,cutoff:.23,wave:true,cast:true})
+    batch('dolostone',fragment(T,403,true,2),1300,{map:art.stone,crag:true,cast:true}),
+    batch('limestone',fragment(T,819,true,1),1300,{map:art.stone,crag:true,cast:true}),
+    batch('erratic',fragment(T,113,true),1100,{map:art.stone,crag:true,cast:true}),
+    batch('mugo',crown(T,-1),810,{upright:true,map:art.sprig,cutoff:.23,wave:true,cast:true}),
+    batch('mugo-wind',crown(T,-2),710,{upright:true,map:art.sprig,cutoff:.23,wave:true,cast:true})
   ];
   const forestIds=[
-    batch('larix',shorelineLarch(T),4,{upright:true,map:art.sprig,cutoff:.265,cast:true,wave:true}),
-    batch('larch',crown(T),870,{upright:true,map:art.sprig,cutoff:.23,tree:'near',cast:true,wave:true}),
-    batch('woodland',distantTree(T),28000,{upright:true,map:art.tree,tree:'far',cutoff:.18,receive:false})
+    batch('larix',shorelineLarch(T),4,{upright:true,map:art.sprig,cutoff:.265,cast:true,wave:true})
   ];
+  const nTree=['larch','spruce','stone-pine'], fTree=['woodland-larch','woodland-spruce','woodland-pine'];
+  for(let i=0;i<3;i++){
+    forestIds.push(batch(nTree[i],crown(T,i),380,{upright:true,map:art.sprig,cutoff:.23,
+      tree:'near',cast:true,wave:true}));
+    forestIds.push(batch(fTree[i],distantTree(T,i),11000,{upright:true,map:[art.tree,art.spruce,art.pine][i],
+      tree:'far',cutoff:.185,receive:false}));
+  }
   const yBlend=(y,x,z)=>1-smooth(2320,2575,y+(noise(x*.041,z*.041)-.5)*133);
   const grass=(x,z)=>.62*noise(x*.138,z*.138,17)+.27*noise(x*.47,z*.47,108)+.11*noise(x*1.5,z*1.5,7);
   function straw(x,z,dry,r){
@@ -547,16 +653,18 @@ export function createEcology(T,scene,terrain){
         if(r()<cover*(fine?.82:.94)){
           const y=h(x,z),dry=sat((y-1920)/530+.22*p.slope);
           const height=(.071+.105*cover+.151*r())*(1-.27*dry);
-          const w=height*(fine?.79+.76*r():2.57+1.16*r());
+          const w=height*(fine?.63+1.08*r():2.36+1.3*r());
+          const meadowKind=noise(x*.177,z*.177,147)*.72+r()*.28;
+          const choice=meadowKind<.37?'sedge':meadowKind>.695?'oatgrass':'fescue';
           const c=straw(x,z,dry,r);
-          add(t,fine?'fescue':'sward',x,y,z,a,w,height,w,c,p.gx*.45,p.gz*.45);
+          add(t,fine?choice:'sward',x,y,z,a,w,height,w,c,p.gx*.45,p.gz*.45);
           if(fine&&r()<.043&&p.slope<.46&&noise(x*.31,z*.31,264)>.48){
             const k=noise(x*.14,z*.14,71), type=k<.383?'gentian':k<.629?'arnica':'edelweiss';
             const f=min(.29,height*(.85+r()*.43));
             add(t,type,x,y,z,a,f,f,f,grey(.82+r()*.38),p.gx*.29,p.gz*.29);
           }
         }else if(r()<(fine?.37:.254)*(1-cover*.72)){
-          const w=fine?.023+.10*r()**1.8:.119+.29*r()**1.98;
+          const w=fine?.019+.116*r()**1.73:.092+.33*r()**1.83;
           const y=h(x,z),lum=(fine?.29:.51)+r()*(fine?.29:.42);
           add(t,fine?'shingle':'scree',x,y-w*.011,z,a,w,w*(.35+.66*r()),w*(.52+.49*r()),
             mul([1.05,1,.92+r()*.17],lum),p.gx,p.gz);
@@ -569,8 +677,8 @@ export function createEcology(T,scene,terrain){
     for(let i=0;i<n*n;i++){
       const x=bx+(i%n+r())*s/n,z=bz+(floor(i/n)+r())*s/n;
       if(!inMap(x,z)||wet(x,z))continue;
-      const grove=noise(x*.063,z*.063,171)*.61+noise(x*.22,z*.22,72)*.39;
-      const scree=smooth(.27,.77,noise(x*.088,z*.088,415));
+      const grove=noise(x*.046,z*.046,171)*.62+noise(x*.16,z*.18,72)*.38;
+      const scree=smooth(.24,.77,.72*noise((x+.48*z)*.039,(z-.21*x)*.116,415)+.28*noise(x*.16,z*.13,22));
       const y=h(x,z);
       const green=1-smooth(2110,2425,y+54*(noise(x*.052,z*.052,442)-.5));
       const bush=r()<(.58*green+.021)*smooth(.48,.76,grove)&&y<2385;
@@ -579,56 +687,80 @@ export function createEcology(T,scene,terrain){
       const steep=hypot(gx,gz),a=r()*TAU;
       if(steep>1.63)continue;
       if(bush){
-        const w=(.57+r()**1.4*1.91)*(.69+.36*green);
+        const w=(.41+r()**1.85*2.52)*(.74+.34*green);
         if(steep>.92||path(x,z)<1.76+w*.67||built(x,z,w*.72)||viewCorridor(x,z))continue;
         const l=(.66+.75*r())*(1+.25*noise(x*.3,z*.3,81));
         const c=mul(blend([.045,.103,.038],[.143,.197,.048],r()),l);
-        add(t,'mugo',x,y-.042*w,z,a,w,w*(.27+.36*r()),w*(.68+.41*r()),c,gx*.65,gz*.65);
+        const type=grove+r()*.36>.756?'mugo-wind':'mugo';
+        add(t,type,x,y-.041*w,z,a,w,w*(.24+.41*r()),w*(.6+.51*r()),c,gx*.63,gz*.63);
       }else{
-        const w=(.32+1.64*r()**2.38)*(.66+.44*scree);
+        const w=(.26+2.73*r()**3.13)*(.62+.48*scree);
         if(path(x,z)<1.78+w*.63||built(x,z,w*.6)||(w>.72&&viewCorridor(x,z)))continue;
-        const rise=w*(.36+.62*r()),depth=w*(.61+.64*r());
-        const luminosity=.307+r()*.427;
-        const tint=mul([1.045,1.01,.93+r()*.18],luminosity);
-        add(t,r()>.5?'dolostone':'limestone',x,y-.031*w,z,a,w,rise,depth,tint,gx,gz);
-        if(rise>.78)t.contacts.push({x,y,z,r:min(depth,w)*.404,height:rise*.427});
+        const rise=w*(.29+.63*r()),depth=w*(.49+.73*r());
+        const limestone=scree*.65+r()*.6;
+        const warmth=.65*noise(x*.033,z*.041,122)+.35*r();
+        const luminosity=.28+r()*.43;
+        const tint=mul(blend([.93,.979,1.08],[1.19,1.04,.85],warmth),luminosity);
+        const which=limestone>.65?'limestone':limestone<.344?'erratic':'dolostone';
+        // Thin slabs line up down the hillside where scree is slipping,
+        // while isolated fragments settle with their own broad faces.
+        const az=steep>.37&&which==='limestone'?atan2(gz,gx)+(r()-.5)*.9:a;
+        add(t,which,x,y-.034*w,z,az,w,rise,depth,tint,gx,gz);
+        const top=rise*(which==='limestone'?.24:.435);
+        if(top>.35)t.contacts.push({x,y,z,r:min(depth,w)*(which==='limestone'?.31:.412),height:top});
       }
     }
   }
   function forest(t,bx,bz,s,r){
-    const n=11,cx=bx+.5*s,cz=bz+.5*s;
-    // Small group along the actual west bank. The tallest of these silhouettes
-    // frames the view from the shore without blocking the route or the lake.
-    for(const [x,z,trunk,width,rot,tint] of [
+    const cx=bx+.5*s,cz=bz+.5*s;
+    // Do not split contiguously seeded tiles when changing quality. The
+    // outer ring still depicts their patchy real biomes on adjacent slopes.
+    const distL=path(cx,cz), valley=h(cx,cz);
+    if(!inMap(cx,cz)||valley>2390)return;
+    const closeLake=abs(cx+2648)<350&&abs(cz-3118)<415;
+    const n=10;
+    for(const [x,z,trunk,width,rot,tint] of closeLake?[
       [-2650.02,3015.36,5.94,6.22,1.37,[.375,.363,.069]],
       [-2648.54,3013.25,1.73,2.25,.61,[.121,.205,.058]],
       [-2701.31,3099.67,8.43,7.46,4.66,[.237,.308,.055]]
-    ]){
+    ]:[]){
       if(x<bx||x>=bx+s||z<bz||z>=bz+s||wet(x,z)||!inMap(x,z))continue;
       const y=h(x,z);
       if(y<1866||y>1900||built(x,z,2.5)||path(x,z)<4.1)continue;
       add(t,'larix',x,y,z,rot,width,trunk,width,tint);
       t.contacts.push({x,y,z,r:.021*width,height:trunk});
     }
-    if(!inMap(cx,cz)||h(cx,cz)>2350)return;
-    const nearPath=path(cx,cz)<s*.708+4.19;
+    const nearPath=distL<s*.708+4.19;
     for(let i=0;i<n*n;i++){
-      const x=bx+(i%n+.06+.88*r())*s/n,z=bz+(floor(i/n)+.06+.88*r())*s/n;
+      const x=bx+(i%n+.047+.906*r())*s/n,z=bz+(floor(i/n)+.047+.906*r())*s/n;
       if(!inMap(x,z)||wet(x,z))continue;
       const y=h(x,z);
-      if(y>2250)continue;
-      const altitude=1-smooth(1920,2240,y+(noise(x*.009,z*.009,71)-.5)*132);
-      const stand=.66*noise(x*.013,z*.013,98)+.34*noise(x*.041,z*.041,892);
-      if(r()>altitude*(.065+.86*smooth(.25,.68,stand)))continue;
+      if(y>2260)continue;
+      const altitude=1-smooth(1930,2245,y+(noise(x*.0098,z*.0098,71)-.5)*133);
+      const stand=.67*noise((x+z*.32)*.011,(z-x*.31)*.012,98)+.33*noise(x*.036,z*.036,892);
+      const gap=smooth(.49,.78,noise(x*.024,z*.024,712));
+      if(r()>altitude*(.051+.93*smooth(.25,.699,stand))*(1-.65*gap))continue;
       const gx=(h(x+1,z)-h(x-1,z))*.5,gz=(h(x,z+1)-h(x,z-1))*.5;
-      if(gx*gx+gz*gz>.79||(nearPath&&path(x,z)<4.15)||built(x,z,3)||viewCorridor(x,z))continue;
-      const height=(3.3+11.65*r()**.82)*(.54+altitude*.46)*(.73+.44*stand);
-      const width=height*(.82+r()*.61),angle=r()*TAU;
-      const warm=noise(x*.031,z*.031,47)+.45*(r()-.5);
-      const tint=mul(blend([.055,.114,.044],[.292,.301,.059],smooth(.378,.873,warm)),.73+.57*r());
-      add(t,'larch',x,y,z,angle,width,height,width,tint);
-      add(t,'woodland',x,y,z,angle,width,height,width,mul(tint,1.18));
-      t.contacts.push({x,y,z,r:max(.093,.016*width),height});
+      const steep=gx*gx+gz*gz;
+      if(steep>.81||(nearPath&&path(x,z)<4.15)||built(x,z,3)||viewCorridor(x,z))continue;
+      if(closeLake&&x> -2666&&x< -2609&&z>2989&&z<3039&&r()<.52)continue;
+      const speciesNoise=noise((x-.49*z)*.0091,(z+.22*x)*.0159,663)*.72+.28*r();
+      const shelter=sat(altitude+(gx+gz)*.19), mature=r()**1.4;
+      const form=(speciesNoise+.106*(1-shelter))<.393?0:speciesNoise<.679?1:2;
+      const baseHeight=form===1?15.4:form===2?12.7:15.8;
+      const height=(2.84+baseHeight*mature)*(.47+altitude*.525)*(.64+.38*stand+.22*shelter);
+      const ratio=form===0?.84:form===1?.72:1.04;
+      const width=height*ratio*(.75+r()*.63),angle=r()*TAU;
+      const warm=noise(x*.025,z*.025,47)+.31*(r()-.5);
+      const colorways=[
+        [[.103,.147,.052],[.321,.312,.064]],
+        [[.035,.082,.041],[.074,.152,.064]],
+        [[.064,.111,.039],[.193,.228,.083]]
+      ][form];
+      const tint=mul(blend(colorways[0],colorways[1],smooth(.34,.824,warm)),.77+.48*r());
+      add(t,nTree[form],x,y,z,angle,width,height,width,tint,0,0);
+      add(t,fTree[form],x,y,z,angle,width,height,width,mul(tint,1.14));
+      t.contacts.push({x,y,z,r:max(.098,.018*width),height});
     }
   }
 
@@ -642,7 +774,7 @@ export function createEcology(T,scene,terrain){
   layer(fineIds,4,2,10.5,6.9,1146,(...a)=>meadow(...a,true));
   layer(fieldIds,10,6,31,21,8713,(...a)=>meadow(...a,false));
   layer(slopeIds,24,10,89,62,3425,slope);
-  layer(forestIds,72,12,597,389,1849,forest);
+  layer(forestIds,72,14,737,507,1849,forest);
 
   function stream(l,x,z){
     const cx=Math.round(x/l.step)*l.step,cz=Math.round(z/l.step)*l.step;
@@ -664,11 +796,11 @@ export function createEcology(T,scene,terrain){
       next.set(key,t);sorted.push(t);
     }
     l.cells=next;sorted.sort((a,b)=>a.distance-b.distance);
-    const near=compact?30:47, far=compact?43:63;
+    const near=compact?27:38, far=compact?39:58;
     for(const id of l.ids){
       const {mesh,o,size}=byName.get(id);
       const detail=o.tree==='near',distant=o.tree==='far';
-      const radius=detail?far+1:id==='larix'?186:reach, edge=detail?far:radius*(distant?.8:.72);
+      const radius=detail?far+1:id==='larix'?186:reach, edge=detail?far:radius*(distant?.83:.72);
       o.ranges.value.set(edge,radius,near,far);
       const upper=radius+pad,lower=distant?max(0,near-pad):0;
       const arr=mesh.instanceMatrix.array,tints=mesh.instanceColor.array;

@@ -8,16 +8,19 @@ const rand = seed => ()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/42949672
 const dist = (a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
 const finite = Number.isFinite;
 
-// Procedural 8 MiB colour atlas. The same material is used by signs, rock
-// faces, walls, windows, doors and roofs: no HTTP requests, few draw calls.
+// Shared colour atlas and a half-resolution packed surface map (height,
+// roughness, metalness). One material across glass, wood, cliffs and metal;
+// diagonal weathering is based on local exposure, not a repeated overlay.
 function surfaces(T) {
   const tex = {none:[.875,.046,.875,.046]};
   const canvas = typeof document==='undefined'?null:document.createElement('canvas');
-  if (!canvas) return {tex,map:null};
+  if (!canvas) return {tex,map:null,surface:null};
   canvas.width=2048; canvas.height=1024;
   const ctx=canvas.getContext('2d'), r=rand(0xd010), gray=v=>'rgb('+v+','+v+','+v+')';
-  if(!ctx) return {tex,map:null};
+  if(!ctx) return {tex,map:null,surface:null};
+  const cells=[];
   function cell(key,x,y,w,h,action,inset=5) {
+    cells.push({key,x,y,w,h});
     ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.rect(0,0,w,h); ctx.clip();
     ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h);
     tex[key]=[(x+inset)/2048,1-(y+h-inset)/1024,(x+w-inset)/2048,1-(y+inset)/1024];
@@ -50,13 +53,22 @@ function surfaces(T) {
     ctx.fillStyle='#8d897f';ctx.fillRect(0,0,512,512);
     // Irregular courses of pale dolostone with chipped upper edges.
     for(let y=-21;y<512;){
-      const h=17+r()*26;
+      const h=25+r()*34;
       for(let x=-r()*74;x<512;){
-        const w=22+r()*58,b=1+r()*7,d=2+r()*6,e=1+r()*3;
-        const p=[[x+e,y+h*.57],[x+b,y+d*.56],[x+w*.49,y+1],[x+w-b,y+2],[x+w-1,y+h*.32],[x+w-e,y+h-d],[x+w-b,y+h-1],[x+w*.36,y+h-e],[x+d,y+h-1]];
-        poly(p,gray(155+(r()*98|0)));
+        const w=29+r()*71,b=1+r()*7,d=2+r()*6,e=1+r()*3;
+        const p=[[x+e,y+h*.57],[x+b,y+d*.56],[x+w*(.24+r()*.4),y-2+r()*7],[x+w-b,y+2+r()*4],
+          [x+w-1,y+h*.33],[x+w-e,y+h-d-3*r()],[x+w-b,y+h-1-r()*3],[x+w*(.27+r()*.34),y+h-e],[x+d,y+h-1]];
+        poly(p,gray(169+(r()*69|0)));
         stroke(...p[1],...p[2],'rgba(255,254,230,.72)',1.8);
         stroke(...p[6],...p[7],'rgba(45,42,33,.46)',2.3);
+        // Grain and narrow fractures carry a darker mineral seam.
+        const gx=x+w*.2,gy=y+h*.8,gp=x+w*.77;
+        stroke(gx,gy,gp,gy-.18*h,'rgba(72,64,60,.24)',.65);
+        for(let j=0;j<6;j++){
+          const sx=x+5+r()*(w-10),sy=y+6+r()*(h-11);
+          ctx.fillStyle=r()<.6?'rgba(68,58,51,.15)':'rgba(255,249,227,.53)';
+          ctx.fillRect(sx,sy,1.5+r()*3,.68+r()*1.6);
+        }
         if(r()<.32)stroke(x+w*.6,y+1,x+w*.56,y+h*.34,'rgba(35,36,32,.24)',.8);
         x+=w;
       }y+=h;
@@ -69,6 +81,25 @@ function surfaces(T) {
       ctx.fillStyle=gray(160+(89*r()|0));ctx.fillRect(x,0,w,512);
       stroke(x,0,x,512,'rgba(39,28,19,.8)',1.5);
       stroke(x+1.5,0,x+1.5,512,'rgba(255,240,209,.85)',1.25);
+      const kx=x+w*(.36+r()*.33),ky=r()*512;
+      for(let k=0;k<15;k++){
+        const skew=(r()-.5)*.3,lx=x+(k+.37)*w/15,end=r()*521;
+        ctx.beginPath();ctx.moveTo(lx,0);
+        ctx.bezierCurveTo(lx+1,ky-28,lx+(kx-lx)*.62,ky-13,lx+(kx-lx)*.35,ky+18);
+        ctx.bezierCurveTo(lx,ky+45,lx+skew,end*.4+512*.6,lx-skew,512);
+        ctx.strokeStyle='rgba(35,24,16,'+(.04+.3*r())+')';ctx.lineWidth=.19+r()*.94;ctx.stroke();
+      }
+      if(r()<.7){
+        for(let k=8;k>0;k--){
+          ctx.beginPath();ctx.ellipse(kx,ky,.41+k*.38,1.9+k*1.8,-.07+.09*r(),0,TAU);
+          ctx.lineWidth=.57+r()*.44;ctx.strokeStyle=k%2?'rgba(55,38,29,.27)':'rgba(105,75,45,.29)';ctx.stroke();
+        }
+        ctx.fillStyle='rgba(23,16,15,.49)';ctx.fillRect(kx,ky-3,.9,6+r()*5);
+      }
+      for(const cy of [8,503])for(const px of [x+4,x+w-5]){
+        ctx.fillStyle='rgba(46,43,41,.52)';ctx.fillRect(px-1,cy-1,2.1,2);
+        ctx.fillStyle='rgba(244,228,205,.48)';ctx.fillRect(px-.77,cy-1,.85,.85);
+      }
       for(let j=0;j<28;j++){
         const a=x+r()*w,y=r()*533-22;
         stroke(a,y,a+r()-.5,y+r()*157,'rgba(52,38,28,'+r()*.36+')',.45+r()*.9);
@@ -79,6 +110,16 @@ function surfaces(T) {
   cell('tin',1024,0,512,512,()=>{
     for(let x=-4;x<512;x+=25){
       ctx.fillStyle=gray(211+(r()*40|0));ctx.fillRect(x,0,25,512);
+      // Sun-tarnish and wet-runoff vary by panel, with the strongest
+      // oxidation gathered around folded standing seams.
+      const patina=ctx.createLinearGradient(x,0,x+25,512);
+      patina.addColorStop(0,'rgba(90,80,71,.22)');patina.addColorStop(.43,'rgba(97,80,64,.012)');
+      patina.addColorStop(.81,'rgba(145,126,117,.073)');patina.addColorStop(1,'rgba(81,73,68,.28)');
+      ctx.fillStyle=patina;ctx.fillRect(x,0,25,512);
+      for(let n=0;n<12;n++){
+        const u=x+2+r()*22,v=r()*512,L=r()*135;
+        stroke(u,v-.36*L,u+(r()-.5)*.6,v+L,'rgba(255,246,230,'+(r()*.09)+')',.36+r()*1.04);
+      }
       stroke(x+1,0,x+1,512,'rgba(50,38,29,.55)',2);
       stroke(x+2.3,0,x+2.3,512,'rgba(255,252,246,.9)',1.1);
       for(let j=0;j<8;j++){
@@ -86,6 +127,14 @@ function surfaces(T) {
         stroke(u,y,u,y+76*r(),'rgba(84,53,42,'+r()*.25+')',1+r());
       }
     }
+    for(let y=23;y<=494;y+=70)for(let x=24;x<512;x+=25){
+      const q=y+r()*4;
+      ctx.fillStyle='rgba(44,42,39,.45)';ctx.fillRect(x,q,2.3,2.3);
+      ctx.fillStyle='rgba(255,240,218,.5)';ctx.fillRect(x,q,1.5,.9);
+    }
+    const eave=ctx.createLinearGradient(0,440,0,512);
+    eave.addColorStop(0,'rgba(59,47,43,0)');eave.addColorStop(1,'rgba(69,59,51,.23)');
+    ctx.fillStyle=eave;ctx.fillRect(0,440,512,72);
     stains(29);speck(3300,1);
   });
   cell('wash',1536,0,512,512,()=>{
@@ -156,9 +205,60 @@ function surfaces(T) {
     ctx.fillStyle='#322420';ctx.font='bold 41px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
     ctx.save();ctx.scale(2.6,1);ctx.fillText('101',98,44);ctx.restore();
   });
+  label(16,'pass',()=>{
+    ctx.fillStyle='#e5e0d4';ctx.fillRect(0,0,512,84);
+    ctx.strokeStyle='#84725d';ctx.lineWidth=3;ctx.strokeRect(5,5,502,74);
+    ctx.fillStyle='#44352b';ctx.textAlign='left';ctx.textBaseline='middle';ctx.font='bold 27px sans-serif';
+    ctx.fillText('FORCELLA LAVAREDO',37,26);
+    ctx.font='19px sans-serif';ctx.fillText('PATERNSATTEL',37,59);
+    ctx.textAlign='right';ctx.font='bold 19px sans-serif';ctx.fillText('2 454 m',479,57);
+  });
+  const dataCanvas=document.createElement('canvas');
+  dataCanvas.width=1024;dataCanvas.height=512;
+  const dataCtx=dataCanvas.getContext('2d',{willReadFrequently:true});
+  let surface=null;
+  if(dataCtx){
+    const props={
+      stone:[.42,.94,.004],wood:[.22,.84,.002],tin:[.36,.57,.29],wash:[.105,.86,.001],rock:[.27,.96,.005],
+      glass:[0,.35,.085],glass1:[0,.37,.085],glass2:[0,.38,.085],blaze:[.014,.77,0]
+    };
+    dataCtx.drawImage(canvas,0,0,1024,512);
+    const image=dataCtx.getImageData(0,0,1024,512),pixels=image.data;
+    // One draw/readback instead of separate GPU→CPU fences for each tile.
+    const rows=Array.from({length:512},()=>[]);
+    for(const {key,x,y,w,h} of cells){
+      const kind=props[key];
+      if(kind)for(let j=y/2;j<(y+h)/2;j++)rows[j].push([x/2,(x+w)/2,...kind]);
+    }
+    for(let j=0;j<512;j++){
+      let x=0;
+      const base=4096*j;
+      for(const [lo,hi,depth,rough,metal] of rows[j]){
+        for(;x<lo;x++){
+          const m=base+x*4;
+          pixels[m]=128;pixels[m+1]=217;pixels[m+2]=3;
+        }
+        for(;x<hi;x++){
+          const m=base+x*4;
+          const value=(pixels[m]*.49+pixels[m+1]*.41+pixels[m+2]*.10-178)/255;
+          const t=((Math.imul(x^j*419,155276393)&255)-128)/256;
+          pixels[m]=128+(value*.79+t*.07)*255*depth;
+          pixels[m+1]=(rough+value*.074+t*.053)*255;
+          pixels[m+2]=(metal+value*.08*(metal>0.08))*255;
+        }
+      }
+      for(;x<1024;x++){
+        const m=base+x*4;
+        pixels[m]=128;pixels[m+1]=217;pixels[m+2]=3;
+      }
+    }
+    dataCtx.putImageData(image,0,0);
+    surface=new T.CanvasTexture(dataCanvas);surface.colorSpace=T.NoColorSpace;
+    surface.anisotropy=4;surface.name='Via 101 • mineral and grain relief';
+  }
   const map=new T.CanvasTexture(canvas);
   map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;map.name='Via 101 • locally painted surfaces';
-  return {tex,map};
+  return {tex,map,surface};
 }
 
 // Batch utilities. All geometry in each distance band is collapsed to a single
@@ -172,11 +272,12 @@ function builder(T,tex,material) {
     colors.push(color.r*ao,color.g*ao,color.b*ao);
     uvs.push(u,v);
   }
-  function face(a,b,e,d,tint=0xffffff,kind='none',shade=1,mirror=false) {
+  function face(a,b,e,d,tint=0xffffff,kind='none',shade=1,mirror=false,crop=1) {
     let color=cache.get(tint);
     if(!color){color=new T.Color(tint);cache.set(tint,color);}
     let [u,v,w,h]=tex[kind]||tex.none;
     if(mirror){const tmp=w;w=u;u=tmp}
+    if(crop<1)h=v+(h-v)*crop;
     vertex(a,color,u,v,shade);vertex(b,color,w,v,shade);vertex(e,color,d?w:(u+w)/2,h);
     if(d){vertex(a,color,u,v,shade);vertex(e,color,w,h);vertex(d,color,u,h)}
   }
@@ -186,10 +287,16 @@ function builder(T,tex,material) {
   }
   function box(x,y,z,w,h,d,tint,kind='none',shade=1) {
     const a=x-w*.5,b=x+w*.5,l=y-h*.5,t=y+h*.5,p=z-d*.5,q=z+d*.5;
-    face([a,l,q],[b,l,q],[b,t,q],[a,t,q],tint,kind,shade);
-    face([b,l,p],[a,l,p],[a,t,p],[b,t,p],tint,kind,shade);
-    face([b,l,q],[b,l,p],[b,t,p],[b,t,q],tint,kind,shade);
-    face([a,l,p],[a,l,q],[a,t,q],[a,t,p],tint,kind,shade);
+    function side(ax,az,bx,bz){
+      const strips=kind==='stone'?Math.ceil(Math.hypot(bx-ax,bz-az)/4.0):1;
+      const crop=kind==='stone'?clamp(h/3.0,.09,1):1;
+      for(let i=0;i<strips;i++){
+        const p=i/strips,q=(i+1)/strips,u=ax+(bx-ax)*p,v=az+(bz-az)*p;
+        const x=ax+(bx-ax)*q,z=az+(bz-az)*q;
+        face([u,l,v],[x,l,z],[x,t,z],[u,t,v],tint,kind,shade,i%2>0,crop);
+      }
+    }
+    side(a,q,b,q);side(b,p,a,p);side(b,q,b,p);side(a,p,a,q);
     face([a,t,q],[b,t,q],[b,t,p],[a,t,p],tint);
     face([a,l,p],[b,l,p],[b,l,q],[a,l,q],tint);
   }
@@ -206,10 +313,10 @@ function builder(T,tex,material) {
 }
 
 const huts={
-  0:{w:22,d:12.6,floors:4,rise:3.15,roof:0x869097,shutter:0x54866f},
+  0:{w:22,d:12.6,floors:4,rise:3.15,roof:0x949b9c,shutter:0x60846d},
   1:{w:5.7,d:7.9,floors:1,rise:2.75,roof:0x787975},
   2:{w:15.5,d:10,floors:2,rise:3.24,roof:0x70655c,shutter:0xa6362d},
-  4:{w:21.5,d:14,floors:2,rise:5.45,roof:0xbe4c36,shutter:0x9e3225}
+  4:{w:21.5,d:14,floors:2,rise:5.45,roof:0xaa5642,shutter:0x913e2d}
 };
 const floorH=2.82;
 function pitched(b,half,depth,eave,rise,metal,wood,angle=0) {
@@ -284,7 +391,7 @@ function flowerBox(b,x,y,z,r) {
   }
 }
 
-function refuge(staticB,fine,site,index,r) {
+function refuge(staticB,fine,far,site,index,r) {
   const cfg=huts[index],w=cfg.w*.5,d=cfg.d*.5,h=cfg.floors*floorH;
   const shell=staticB, wood=index===2?0x9e7957:0x79583f;
   const base=Math.max(.46,site.y-site.low+.42);
@@ -310,7 +417,7 @@ function refuge(staticB,fine,site,index,r) {
   for(let side=0;side<4;side++){
     const front=side===0,gable=side%2===1;
     const z=gable?w:d,span=gable?d:w,angle=side*Math.PI*.5;
-    shell.turn(angle);fine.turn(angle);
+    shell.turn(angle);fine.turn(angle);far.turn(angle);
     // Low masonry plinth, with an interruption for the entry steps.
     const length=front?span-.95:span;
     for(const sign of [-1,1]){
@@ -327,9 +434,9 @@ function refuge(staticB,fine,site,index,r) {
         if(front&&level===0&&k===(bays-1)/2){entry(fine,z);continue;}
         if(index===0&&k===bays-1&&level>0&&front)continue;
         // Far silhouettes retain the fenestration; extra trim is only drawn nearby.
-        shell.panel(x,y,z+.006,ww+.105,hh+.05,0x34464b);
+        far.panel(x,y,z+.021,ww+.105,hh+.05,0x34464b);
         const shutters=gallery?null:cfg.shutter;
-        if(shutters)for(const f of [-1,1])shell.panel(x+f*(ww*.5+.287),y,z+.008,.4,hh+.105,shutters);
+        if(shutters)for(const f of [-1,1])far.panel(x+f*(ww*.5+.287),y,z+.023,.4,hh+.105,shutters);
         windowBay(fine,x,y,z,ww,hh,shutters,gallery);
         if(front&&level===1&&k%2===1&&Math.abs(x)>.6&&
            !(index===4&&k===bays-2))flowerBox(fine,x,y-hh*.5-.084,z,r);
@@ -354,7 +461,7 @@ function refuge(staticB,fine,site,index,r) {
       for(let j=0;j<n;j++){
         const x=(j-(n-1)*.5)*1.94;
         windowBay(fine,x,h+1.085,z,.73,.77,cfg.shutter);
-        shell.panel(x,h+1.085,z+.01,1.17,.78,index===4?cfg.shutter:0x37413b);
+        far.panel(x,h+1.085,z+.023,1.17,.78,index===4?cfg.shutter:0x37413b);
       }
       if(index===4){
         shell.panel(0,h+.047,z+.065,5.6,.56,0xffffff,side===1?'name4':'name5');
@@ -513,6 +620,15 @@ function direction(b,index,forward) {
     const x=sign*(offset+w*.5),y=height;
     for(const k of [-1,1])b.face([x,y+k*h*.5,.062],[x,y+k*h*.5,.111],[x+sign*.122,y,.111],[x+sign*.122,y,.062],red);
   }
+  if(index===3){
+    // A separate enamel plate identifies the saddle, in Italian and German.
+    b.box(0,1.711,.089,.473,.138,.041,0x786953);
+    for(const a of [0,Math.PI]){
+      b.turn(a);b.panel(0,1.711,a===0?.113:-.064,.463,.128,0xffffff,'pass');
+      for(const x of [-.222,.222])b.box(x,1.725,a===0?.116:-.058,.009,.01,.008,0x71695d);
+    }
+    b.turn();
+  }
   if(index<4)arrow(2.177,forward,index+1);
   if(index>0)arrow(index===4?2.177:1.972,-forward,index-1);
   if(index===0)arrow(1.972,forward,2);
@@ -574,15 +690,23 @@ function choughs(T,terrain,group) {
 
 export function createRoute(T,scene,terrain) {
   const group=new T.Group();scene.add(group);group.name='Sentiero 101 • Tre Cime di Lavaredo';
-  const {tex,map}=surfaces(T),material=new T.MeshLambertMaterial({map,vertexColors:true,side:T.DoubleSide});
+  const {tex,map,surface}=surfaces(T),material=new T.MeshStandardMaterial({
+    map,bumpMap:surface,bumpScale:.047,roughnessMap:surface,roughness:1,
+    metalnessMap:surface,metalness:surface ? .66 : 0,vertexColors:true,side:T.DoubleSide
+  });
   material.name='Tre Cime • plaster, timber, paint & limestone';
+  const farPaint=material.clone();farPaint.name='Tre Cime • distant window panels';
+  // At a long view the hardware depth buffer cannot distinguish wood panels
+  // centimetres ahead of the wall. Draw only this distant batch biased toward
+  // the viewer. Real window frames replace it completely on approach or zoom.
+  farPaint.polygonOffset=true;farPaint.polygonOffsetFactor=-.22;farPaint.polygonOffsetUnits=-5;
   const build=()=>builder(T,tex,material);
   const track=routePath(terrain),markers=terrain.waypoints||[],r=rand(311019);
   const draw=[],obstacles=terrain.obstacles??=[],solids=[];
-  const set=(mesh,p,yaw,distance,shadow)=>{
+  const set=(mesh,p,yaw,distance,shadow,near=0)=>{
     mesh.position.set(p.x,p.y??terrain.height(p.x,p.z),p.z);mesh.rotation.y=yaw;
     mesh.updateMatrix();mesh.matrixAutoUpdate=false;
-    draw.push({mesh,p,d2:distance*distance,shadow:shadow*shadow});group.add(mesh);
+    draw.push({mesh,p,d2:distance*distance,near:near*near,shadow:shadow*shadow});group.add(mesh);
   };
   if(track.length>0){
     for(let n=0;n<Math.min(5,markers.length);n++){
@@ -592,7 +716,12 @@ export function createRoute(T,scene,terrain) {
         const place=placeHut(terrain,v,waypoint,n,track,m);
         if(place){
           const b=build(),fine=build();
-          if(n===1)chapel(b,fine,place);else refuge(b,fine,place,n,r);
+          if(n===1)chapel(b,fine,place);
+          else {
+            const far=builder(T,tex,farPaint);
+            refuge(b,fine,far,place,n,r);
+            set(far.result('Finestre lontane • '+(waypoint.name||'Rifugio'),false),place,place.yaw,2200,0,210);
+          }
           set(b.result(waypoint.name||'Rifugio'),place,place.yaw,7500,180);
           set(fine.result('Serramenti • '+(waypoint.name||'Rifugio')),place,place.yaw,210,75);
           const footprint={...place,hx:place.hx+.11,hz:place.hz+.15};
@@ -619,10 +748,11 @@ export function createRoute(T,scene,terrain) {
     }
   }
   const birds=choughs(T,terrain,group);
-  function update(x,z,dt){
+  function update(x,z,dt,opticsZoom=1){
+    const zoom=finite(opticsZoom)?clamp(opticsZoom,1,3.4)**2:1;
     for(const item of draw){
       const d=(item.p.x-x)**2+(item.p.z-z)**2;
-      item.mesh.visible=d<item.d2;item.mesh.castShadow=d<item.shadow;
+      item.mesh.visible=d<item.d2*zoom&&d>=item.near*zoom;item.mesh.castShadow=d<item.shadow;
     }
     birds.position(x,z);
     if(dt===0)birds.fly(0);
@@ -631,7 +761,7 @@ export function createRoute(T,scene,terrain) {
     group.removeFromParent();
     const used=new Set();
     group.traverse(o=>{if(o.geometry)used.add(o.geometry)});
-    used.forEach(g=>g.dispose());material.dispose();map?.dispose();birds.material.dispose();
+    used.forEach(g=>g.dispose());material.dispose();farPaint.dispose();map?.dispose();surface?.dispose();birds.material.dispose();
     for(const s of solids){const i=obstacles.indexOf(s);if(i>=0)obstacles.splice(i,1)}
   }
   const start=terrain.start||markers[0]||{x:0,z:0};

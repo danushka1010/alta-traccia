@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#111b1d"><meta name="description" content="Высокая тропа: пешая 3D-игра среди Доломитовых Альп.">
-<title>Высокая тропа · Доломиты</title><link rel="stylesheet" href="./alpine.css">
-<script type="module" src="./main.mjs"></script>
+<title>Высокая тропа · Доломиты</title><link rel="stylesheet" href="./alpine.css?v=2">
+<script type="module" src="./main.mjs?v=2"></script>
 </head>
 <body>
 <div id="game" aria-label="Трёхмерная сцена Доломитов"></div>
@@ -33,8 +33,36 @@
   <div class="tools"><button id="mapbtn" title="Карта (M)" aria-label="Карта">Карта</button><button id="pausebtn" title="Пауза (Esc)" aria-label="Пауза">Ⅱ</button></div></div>
   <div class="target"><span id="goal-kind">МАРШРУТ</span><strong id="goal-name"></strong><small id="goal-distance"></small></div>
   <div class="stats"><div><b id="elevation">—</b><small>ВЫСОТА</small></div><div><b id="walked">—</b><small>ПРОЙДЕНО</small></div><div><b id="points">0</b><small>ТОЧКИ МАРШРУТА</small></div></div>
-  <div class="quick"><button id="viewbtn" title="Камера (C)">От 1-го лица</button><button id="lightbtn" title="Свет (L)">День</button></div>
+  <div class="quick"><button id="binocular-btn" title="Бинокль (F)" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9V5h2v7m4-3V5h-2v7M2 15l3-7h4l2 7m2 0 2-7h4l3 7M11 15h2"/><circle cx="6.5" cy="16" r="4.5"/><circle cx="17.5" cy="16" r="4.5"/></svg><span>Бинокль</span></button><button id="viewbtn" title="Камера (C)">От 1-го лица</button><button id="lightbtn" title="Свет (L)">День</button></div>
   <div class="touch"><div id="joystick" aria-label="Движение"><div id="knob"></div></div></div>
+</div>
+<div id="optics" hidden aria-label="Вид через бинокль">
+  <svg class="lens-view" viewBox="0 0 1000 620" aria-hidden="true">
+    <defs>
+      <mask id="binocular-plate" maskUnits="userSpaceOnUse" x="-14000" y="-14000" width="29000" height="29000">
+        <path fill="white" d="M-14000-14000h29000v29000h-29000z"/>
+        <circle fill="black" cx="340" cy="310" r="272"/>
+        <circle fill="black" cx="660" cy="310" r="272"/>
+      </mask>
+      <radialGradient id="optics-vignette"><stop offset="0.70" stop-color="#193138" stop-opacity="0"/><stop offset="0.91" stop-color="#10191a" stop-opacity=".055"/><stop offset="1" stop-color="#030910" stop-opacity=".66"/></radialGradient>
+    </defs>
+    <rect x="-14000" y="-14000" width="29000" height="29000" fill="#050907" mask="url(#binocular-plate)" opacity=".976"/>
+    <path d="M 500 90 A 272 272 0 1 0 500 530 A 272 272 0 1 0 500 90Z" fill="none" stroke="#060e0c" stroke-width="7" opacity=".76"/>
+    <path d="M 500 90 A 272 272 0 1 0 500 530 A 272 272 0 1 0 500 90Z" fill="none" stroke="#d7e7c4" stroke-width=".8" opacity=".36"/>
+    <ellipse cx="500" cy="310" rx="430" ry="269" fill="url(#optics-vignette)" opacity=".18"/>
+    <path d="M475 310h15m20 0h15m-25-15v7m0 16v7" fill="none" stroke="#e0eadb" stroke-width="1.5" opacity=".58"/>
+    <circle cx="500" cy="310" r="1.75" fill="#f4dfab" opacity=".7"/>
+  </svg>
+  <div class="optic-readout">
+    <span class="optic-caption">ПОЛЕВАЯ ОПТИКА</span>
+    <div><strong id="optic-mag">6×</strong><span id="optic-range">—</span></div>
+    <small id="optic-hint">Колесо: 4–10× · F: убрать</small>
+  </div>
+  <div class="optic-actions" aria-label="Настройки бинокля">
+    <button id="optic-minus" aria-label="Уменьшить кратность">−</button>
+    <button id="optic-out" aria-label="Убрать бинокль">Убрать</button>
+    <button id="optic-plus" aria-label="Увеличить кратность">+</button>
+  </div>
 </div>
 <div id="toast" role="status" hidden></div>
 <div id="sheet" class="sheet" hidden>
@@ -45,8 +73,8 @@
       <div class="map-key"><span><i></i> Ты здесь</span><span><i></i> Тропа</span><span>↑ Север вверху</span></div>
     </div>
     <div id="help-panel" hidden>
-      <dl class="controls"><div><dt>Идти</dt><dd>W A S D</dd></div><div><dt>Смотреть</dt><dd>Мышь или стрелки</dd></div><div><dt>Бежать / перешагнуть</dt><dd>Shift / пробел</dd></div><div><dt>Вид от 1-го / 3-го лица</dt><dd>C</dd></div><div><dt>Карта / сменить свет</dt><dd>M / L</dd></div><div><dt>Скрыть интерфейс для кадра</dt><dd>P</dd></div></dl>
-      <p>На телефоне двигайся джойстиком слева, а правой частью экрана поворачивай камеру. От первого лица посмотри вниз, чтобы увидеть шаги.</p>
+      <dl class="controls"><div><dt>Идти</dt><dd>W A S D</dd></div><div><dt>Смотреть</dt><dd>Мышь или стрелки</dd></div><div><dt>Бежать / перешагнуть</dt><dd>Shift / пробел</dd></div><div><dt>Вид от 1-го / 3-го лица</dt><dd>C</dd></div><div><dt>Бинокль / кратность 4–10×</dt><dd>F / колесо мыши</dd></div><div><dt>Карта / сменить свет</dt><dd>M / L</dd></div><div><dt>Скрыть интерфейс для кадра</dt><dd>P</dd></div></dl>
+      <p>На телефоне двигайся джойстиком слева, а правой частью экрана поворачивай камеру. Кнопка «Бинокль» включает оптику, плюс и минус меняют кратность. От первого лица посмотри вниз, чтобы увидеть шаги.</p>
     </div>
     <div id="pause-panel" hidden>
       <div class="actions"><button class="gold" id="resume">Продолжить</button><button class="outline" id="quiet">Звук: вкл.</button><button class="outline" id="quality">Графика: авто</button><button class="outline" id="help-inner">Управление</button><button class="outline" id="restart">К началу тропы</button></div>

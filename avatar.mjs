@@ -10,16 +10,29 @@ const upperLen=.447, lowerLen=.430, ankle=.097;
 const C = {
   pant:0x364650,knee:0x293945,edge:0x53636c,boot:0x754a32,toe:0x302c29,
   sole:0x1c2124,gaiter:0x1a252a,lace:0xd59b52,laceDark:0x49362b,
-  shell:0xd6471d,shoulder:0x9e3019,sleeve:0xe45324,seam:0x7f271c,trim:0xef703d,
+  shell:0xc45331,shoulder:0x963f2a,sleeve:0xc55835,seam:0x843a2d,trim:0xdd8050,
   pack:0x315054,lid:0x426767,pocket:0x233d44,strap:0x222d32,
   webbing:0x354147,buckle:0x111b20,zip:0x202426,metal:0x818585,ivory:0xf8d99a,
   glove:0x282c2c,palm:0x343534,skin:0xc7825d,shade:0x8f553a,hair:0x372924,
 };
+const CLOTH=[.855,.01,1], LEATHER=[.61,.02,.51], RUBBER=[.87,.00,.43],
+  METAL=[.37,.47,.06], SKIN=[.57,.00,.14], GLASS=[.19,.09,.00], HAIR=[.72,.00,.43];
+const surfaces=new Map([
+  ...[C.boot,C.toe,0x976342,0xb47a4c,0x80523b,0x84684b,C.glove,C.palm].map(c=>[c,LEATHER]),
+  ...[C.sole,C.gaiter,C.buckle,C.zip,0x282b2c,0x313330,0x252928].map(c=>[c,RUBBER]),
+  ...[C.metal,0xa4a7a1,0x93a8aa,0xb1b9b7,0x8f9899,0x5d6866].map(c=>[c,METAL]),
+  ...[C.skin,C.shade,0x80523d,0xae6f51,0xd28b68,0x683f30,0x704232].map(c=>[c,SKIN]),
+  ...[0x162d38,0x253133,0x273738,0x283e42,0x304349,0x3c5256,0x27383c,0x73989e,0x77a2af,0x618799,0x48646c,0x46565f,
+      0x14292f,0x1e4455,0x316375,0x5c847e,0x91a9a7].map(c=>[c,GLASS]),
+  [C.hair,HAIR]
+]);
 function meshBuilder(T, fabric) {
-  const p=[], c=[], f=[], cache=new Map();
+  const p=[], c=[], f=[], surfaces3=[], cache=new Map();
   function v(x,y,z,clr,mul=1) {
     if(!cache.has(clr))cache.set(clr,new T.Color(clr));
     const col=cache.get(clr); c.push(col.r*mul,col.g*mul,col.b*mul);
+    const [roughness,metalness,grain]=surfaces.get(clr)||CLOTH;
+    surfaces3.push(roughness,metalness,grain);
     p.push(x,y,z); return p.length/3-1;
   }
   // Section format: [height, half-width, half-depth, z center, x center, roundness]
@@ -85,6 +98,16 @@ function meshBuilder(T, fabric) {
       prev=start;
     }
   }
+  // Fine locked stitches, intentionally placed only at wearable close-up edges.
+  function sew(points, color, pitch=.010, radius=.0008, fill=.65) {
+    for(let i=1;i<points.length;i++){
+      const a=points[i-1], b=points[i], length=Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]), count=Math.max(1,Math.round(length/pitch));
+      for(let j=0;j<count;j++){
+        const la=(j+(1-fill)*.5)/count,lb=(j+(1+fill)*.5)/count;
+        cord([a.map((e,k)=>mix(e,b[k],la)), a.map((e,k)=>mix(e,b[k],lb))],radius,color,4);
+      }
+    }
+  }
   function zipper(x,y,z,scale=1) {
     box(x,y,z,.012*scale,.018*scale,.009*scale,C.metal);
     cord([[x,y,z-.003],[x+.003,y-.013*scale,z-.006],[x+.006,y-.025*scale,z-.006]],.003*scale,C.zip);
@@ -92,10 +115,11 @@ function meshBuilder(T, fabric) {
   }
   function finish(name,parent,material=fabric,skin=null) {
     const geo=new T.BufferGeometry(),uv=[];
-    for(let i=0;i<p.length;i+=3)uv.push(p[i]*3.1+p[i+2]*1.85,p[i+1]*3.1-p[i+2]*1.23);
+    for(let i=0;i<p.length;i+=3)uv.push(p[i]*6.3+p[i+2]*4.7,p[i+1]*6.3-p[i+2]*2.6);
     geo.setAttribute('position',new T.Float32BufferAttribute(p,3));
     geo.setAttribute('color',new T.Float32BufferAttribute(c,3));
     geo.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+    geo.setAttribute('surfaceResponse',new T.Float32BufferAttribute(surfaces3,3));
     geo.setIndex(f);geo.computeVertexNormals();
     let mesh;
     if(!skin)mesh=new T.Mesh(geo,material);
@@ -116,11 +140,11 @@ function meshBuilder(T, fabric) {
     }
     mesh.castShadow=true;mesh.receiveShadow=true;mesh.name=name;parent.add(mesh);return mesh;
   }
-  return {loft,oval,box,cord,zipper,finish};
+  return {loft,oval,box,cord,sew,zipper,finish};
 }
 
 function makeBoot(B,side,parent) {
-  const b=B(), {loft,cord,box}=b;
+  const b=B(), {loft,cord,box,sew}=b;
   // Anatomical rocker sole: packed rubber heel, high abrasion toe cap and
   // separated tread blocks. The ankle sits directly above the heel cup.
   const rows=[
@@ -150,7 +174,9 @@ function makeBoot(B,side,parent) {
   cord([[-.017,.042,.064],[-.012,.077,.081],[.012,.077,.081],[.017,.042,.064]],.005,C.palm);
   for(const s of [-1,1]){
     cord([[s*.047,-.03,-.148],[s*.055,-.014,-.094],[s*.057,.01,-.052],[s*.054,.043,-.036],
-          [s*.045,.055,.035],[s*.038,.029,.061]],.0025,0xb47a4c);
+          [s*.045,.055,.035],[s*.038,.029,.061]],.0018,0x563b2d);
+    sew([[s*.048,-.03,-.148],[s*.056,-.014,-.094],[s*.058,.01,-.052],[s*.055,.043,-.036],
+         [s*.046,.055,.035],[s*.039,.029,.061]],0xad8865,.008,.00095);
     cord([[s*.047,-.041,.05],[s*.053,-.012,.037],[s*.054,.008,.018],[s*.052,.02,-.02]],.006,C.toe);
   }
   const eyelets=[[.003,-.139,.031],[.015,-.118,.031],[.027,-.100,.033],[.042,-.085,.033],[.057,-.074,.035]];
@@ -209,7 +235,7 @@ function makeLeg(T,B,side,pelvis){
 }
 
 function makeShell(T,B,parent){
-  const b=B(),{loft,cord,box,zipper}=b;
+  const b=B(),{loft,cord,box,sew,zipper}=b;
   loft([[-.029,.184,.134,.004,0,.68],[-.018,.198,.142,.003,0,.69],[-.011,.199,.144,0,0,.69],
     [.010,.197,.144,0,0,.71],[.048,.191,.139,0,0,.8],[.073,.189,.138,.002],[.085,.17,.12],
     [.125,.164,.117],[.167,.18,.129],[.189,.174,.122],[.243,.17,.123],
@@ -219,8 +245,9 @@ function makeShell(T,B,parent){
     [.578,.102,.091,.01],[.584,.092,.081,.008]],C.shell,22,.031,(p,i,j,a,x,z)=>{
     if(j>15&&Math.abs(x)>.35)p[3]=C.shoulder;
     if(j===0||j===1)p[3]=C.seam;
-    if(j===3||j===9||j===16)p[4]*=.80;
-    p[1]+=.005*Math.sin(a*3.1+2*j);
+    if(j===3||j===9||j===16)p[4]*=.88;
+    p[4]*=1+.045*Math.sin(a*2.6+j*.69)+.02*Math.cos(j*1.1+a*2);
+    p[1]+=.004*Math.sin(a*3.1+2*j);
   });
   // Main waterproof zip and twin pocket zips.
   cord([[0,-.018,-.146],[0,.038,-.142],[0,.092,-.124],[0,.128,-.121],
@@ -231,8 +258,10 @@ function makeShell(T,B,parent){
     cord([[s*.142,.12,-.063],[s*.126,.18,-.091],[s*.111,.238,-.101],
       [s*.096,.293,-.111]],.005,C.seam);
     zipper(s*.097,.283,-.113,.72);
+    sew([[s*.148,.123,-.068],[s*.132,.18,-.096],[s*.116,.238,-.106],
+      [s*.099,.293,-.117]],0xb46e55,.010,.00092);
     cord([[s*.184,.347,-.041],[s*.18,.417,-.042],[s*.182,.467,-.049],
-      [s*.176,.496,-.054],[s*.162,.534,-.071]],.003,C.trim);
+      [s*.176,.496,-.054],[s*.162,.534,-.071]],.0018,0xaf563d);
   }
   cord([[-.074,.327,-.13],[-.072,.383,-.134],[-.072,.431,-.133]],.004,C.seam);
   zipper(-.073,.423,-.136,.66);
@@ -318,7 +347,7 @@ function makePack(T,B,parent){
   a.box(-.023,.38,-.165,.017,.016,.006,0xd78027);
   a.finish('Climbing harness',parent);
   const rig=new T.Group();parent.add(rig);rig.name='Pack sway';
-  const b=B(),{loft,cord,box,oval}=b;
+  const b=B(),{loft,cord,box,oval,sew}=b;
   loft([[.021,.106,.068,.205,0,.66],[.034,.15,.105,.208,0,.65],
     [.076,.167,.118,.213,0,.59],[.149,.171,.121,.214,0,.63],
     [.245,.166,.123,.218,0,.63],[.34,.168,.122,.217,0,.69],
@@ -353,8 +382,8 @@ function makePack(T,B,parent){
     cord([[s*.105,.369,.353],[s*.102,.315,.372],[s*.095,.29,.369]],.005,C.webbing);
     box(s*.104,.425,.35,.024,.013,.009,0x928d72);
     cord([[s*.077,.344,.344],[s*.04,.347,.349],[0,.347,.35]],.0018,0x5d7773,5);
-    cord([[s*.127,.319,.334],[s*.142,.286,.339],[s*.146,.235,.337],
-      [s*.144,.151,.335],[s*.132,.108,.331]],.0024,0x556e6b,6);
+    sew([[s*.127,.319,.334],[s*.143,.286,.340],[s*.147,.235,.338],
+      [s*.145,.151,.336],[s*.133,.108,.332]],0x688780,.012,.00125);
     cord([[s*.12,.298,.355],[s*.12,.235,.361],[s*.115,.173,.364],[s*.104,.105,.354]],.003,C.webbing);
     for(const h of [.289,.202,.112])box(s*.112,h,.361,.016,.022,.009,C.strap);
     cord([[s*.11,.288,.367],[-s*.11,.202,.367],[s*.106,.112,.361]],.0028,0x9ea886,5);
@@ -459,19 +488,86 @@ function makeHead(T,B,parent) {
   return pivot;
 }
 
+function makeBinocular(T,B,torso){
+  const frame=new T.Group();frame.name='Binocular rig';torso.add(frame);
+  const b=B(),{loft,cord,oval,box}=b,body=0x313330,rim=0x252928,ring=0x5d6866;
+  const axial=(rows,col,side,n=22)=>loft(rows,col,n,0,p=>{
+    const py=p[1];p[0]+=side;p[1]=p[2];p[2]=-py;
+  });
+  for(const side of [-.032,.032]){
+    axial([[-.061,.017,.017],[-.053,.02,.020],[-.039,.019,.019],[-.034,.02,.020],
+      [-.02,.023,.021],[.007,.025,.023],[.036,.024,.023],
+      [.061,.027,.026],[.077,.0268,.0265],[.081,.0255,.0255]],
+      [rim,rim,body,ring,body,body,body,body,rim,rim],side);
+    axial([[.069,.0255,.0255],[.078,.027,.027],[.084,.026,.026],
+      [.085,.022,.022],[.083,.020,.020]], [body,body,rim,ring,rim],side);
+    axial([[.0838,.020,.020],[.087,.019,.019],[.089,.014,.014],[.0898,.003,.003]],
+      [0x14292f,0x1e4455,0x316375,0x5c847e],side,20);
+    axial([[-.066,.014,.014],[-.064,.018,.018],[-.052,.0184,.0184]],rim,side,20);
+    axial([[-.067,.012,.012],[-.068,.007,.007],[-.0685,.002,.002]],0x1e4455,side,18);
+    for(let i=-2;i<=2;i++){
+      const xx=side+i*.0046,hy=.0225-Math.abs(i)*.0014;
+      cord([[xx,hy,-.034],[xx,hy+.001,-.022],[xx,hy,-.006]],.00075,rim,5);
+    }
+    cord([[side,.019,-.064],[side,.011,-.038]],.0022,0x91a9a7,5);
+  }
+  box(0,0,.005,.059,.025,.038,body,.5);
+  box(0,.001,-.029,.058,.022,.032,rim,.5);
+  axial([[-.030,.011,.011],[-.025,.014,.014],[.011,.014,.014],[.016,.011,.011]],rim,0,18);
+  for(let i=0;i<16;i++){
+    const a=TAU*i/16,x=Math.sin(a)*.014,y=Math.cos(a)*.014;
+    cord([[x,y,.023],[x,y,-.009]],.00095,body,4);
+  }
+  oval(0,.006,.028,.008,.008,.005,ring,10,6);
+  const mesh=b.finish('Compact 8×32 field binoculars',frame);
+  mesh.raycast=()=>{};
+  frame.visible=false;
+  return frame;
+}
+
 function fabricMaterial(T){
-  // Sub-pixel alternating warp/weft, mipmapped so it stays quiet in motion.
-  const n=128,a=new Uint8Array(n*n*4);
+  // One mipmapped sampler serves all parts: waxed ripstop, leather, rubber,
+  // hardcoat alloy and glass use independent roughness and texture amplitude.
+  const n=256,a=new Uint8Array(n*n*4);
   let seed=65531;
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
     seed=Math.imul(seed,1664525)+1013904223|0;
-    const u=(x+y*n)*4,v=228+((seed>>>27)*.65|0)+((x+y)&1?6:0);
-    a[u]=a[u+1]=a[u+2]=v;a[u+3]=255;
+    const f=(seed>>>24)/255,warp=((x&3)===0)?1:0,weft=((y&3)===0)?1:0,
+      crossover=((x^y)&4)===0?warp:weft,rip=(x&31)===0||(y&31)===0,
+      v=.89+.071*f+.019*crossover+.025*rip;
+    const u=(x+y*n)*4;
+    a[u]=255*v;
+    a[u+1]=255*(.28+.20*f+.22*crossover+.11*(warp+weft)+.053*rip);
+    a[u+2]=a[u+3]=255;
   }
   const map=new T.DataTexture(a,n,n,T.RGBAFormat);
   map.wrapS=map.wrapT=T.RepeatWrapping;map.generateMipmaps=true;
-  map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter;map.needsUpdate=true;
-  return new T.MeshStandardMaterial({vertexColors:true,map,roughness:.84,metalness:.014});
+  map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter;
+  map.anisotropy=4;map.needsUpdate=true;
+  const material=new T.MeshStandardMaterial({vertexColors:true,map,roughness:.85,metalness:.01});
+  material.onBeforeCompile=s=>{
+    s.vertexShader=s.vertexShader
+      .replace('#include <common>','#include <common>\nattribute vec3 surfaceResponse;\nvarying vec3 vSurf;')
+      .replace('#include <begin_vertex>','#include <begin_vertex>\nvSurf=surfaceResponse;');
+    s.fragmentShader=s.fragmentShader
+      .replace('#include <common>','#include <common>\nvarying vec3 vSurf;')
+      .replace('#include <map_fragment>',`
+        vec2 texuv=vMapUv;
+        vec4 ripstop=texture2D(map,texuv);
+        diffuseColor.rgb*=mix(1.0,ripstop.r,vSurf.z);
+      `)
+      .replace('#include <roughnessmap_fragment>','float roughnessFactor = clamp(vSurf.x+(ripstop.g-.5)*.10*vSurf.z,.07,.96);')
+      .replace('#include <metalnessmap_fragment>','float metalnessFactor = vSurf.y;')
+      .replace('#include <normal_fragment_maps>',`
+        #include <normal_fragment_maps>
+        vec3 sx=dFdx(-vViewPosition),sy=dFdy(-vViewPosition);
+        vec3 t1=cross(sy,normal),t2=cross(normal,sx);
+        float area=dot(sx,t1)*faceDirection;
+        vec2 dh=vec2(dFdx(ripstop.g),dFdy(ripstop.g))*(vSurf.z*.00046);
+        normal=normalize(max(abs(area),1e-10)*normal-sign(area)*(t1*dh.x+t2*dh.y));
+      `);
+  };
+  return material;
 }
 function contactShadows(T,parent){
   const a=new Uint8Array(64*64*4);
@@ -502,7 +598,8 @@ export async function createAvatar(T,scene){
     [-.048,.181,.121,.013],[.015,.175,.117,.01],[.064,.16,.11,.005]],C.pant,18,.02);
   seat.finish('Seat',pelvis);
   makeShell(T,B,gear);
-  const arms=sides.map(s=>makeArm(T,B,s,torso)),pack=makePack(T,B,gear),head=makeHead(T,B,gear);
+  const arms=sides.map(s=>makeArm(T,B,s,torso)),pack=makePack(T,B,gear),head=makeHead(T,B,gear),
+    binoculars=makeBinocular(T,B,torso);
   // A foreshortened inner shell joins the visible arms and legs when looking
   // down. The camera is never inside the collar or the back of the head.
   const apron=B();
@@ -530,10 +627,15 @@ export async function createAvatar(T,scene){
   const shade=contactShadows(T,group);
   const down=new T.Vector3(0,-1,0),d=new T.Vector3(),bend=new T.Vector3(),upLeg=new T.Vector3(),lowLeg=new T.Vector3();
   const lowerQ=new T.Quaternion(),shoeQ=new T.Quaternion(),shoeRot=new T.Euler(0,0,0,'YXZ');
-  const soleNormal=new T.Vector3();
+  const soleNormal=new T.Vector3(),hand=new T.Vector3(),handGoal=new T.Vector3(),tip=new T.Vector3(),
+    propGoal=new T.Vector3(),restProp=new T.Vector3(.014,.385,-.278);
+  const hipTwist=new T.Quaternion(),elbowSolver=new T.Quaternion(),palmQ=new T.Quaternion(),handQ=new T.Quaternion(),
+    mountQ=new T.Quaternion().setFromEuler(new T.Euler(-.33,-.09,.12,'YXZ'));
+  const euler=new T.Euler(0,0,0,'YXZ');
+  const upperArm=.319,forearm=.246;
   const maxLen=upperLen+lowerLen-.002,axes=[new T.Vector2(),new T.Vector2()];
   let phase=0,gait=0,jog=0,time=0,air=0,landing=0,wasGrounded=true;
-  let oldX=NaN,oldZ=NaN,oldYaw=0,sway=0,lean=0,dirX=0,dirZ=-1;
+  let oldX=NaN,oldZ=NaN,oldYaw=0,sway=0,lean=0,dirX=0,dirZ=-1,optics=0,packTilt=0,carrySpeed=0;
   for(const l of legs){l.anchor=new T.Vector2();l.orientation=new T.Quaternion();}
   scene.add(group);
   function update(dt,state){
@@ -553,6 +655,13 @@ export async function createAvatar(T,scene){
     }else if(reset){dirX=0;dirZ=-1;}
     time+=dt;
     const grade=clamp(state.slope||0,-1,1);
+    const opticTarget=state.binocular?1:0;
+    optics=Number.isFinite(state.binocularBlend)?sat(state.binocularBlend):
+      mix(optics,opticTarget,ease(opticTarget?9:13));
+    if(optics<.002)optics=0;
+    const acceleration=clamp((speed-carrySpeed)/Math.max(.016,dt),-8,8);
+    carrySpeed=mix(carrySpeed,speed,ease(20));
+    packTilt=mix(packTilt,acceleration*.005,ease(9));
     const dash=smooth((speed-1.85)/2.8);
     gait=mix(gait,smooth(speed/1.53),ease(13));jog=mix(jog,dash,ease(12));
     air=mix(air,grounded?0:1,ease(grounded?22:12));
@@ -659,20 +768,54 @@ export async function createAvatar(T,scene){
       l.shin.quaternion.copy(l.thigh.quaternion).invert().multiply(lowerQ);
       l.foot.quaternion.copy(lowerQ).invert().multiply(l.orientation);
     }
-    const twist=-(.104+.056*jog)*sinP*gait;
-    torso.rotation.set(-lean-.012*breath-landing*.6,twist,.021*gait*cosP+sway,'YXZ');
+    const raised=smooth((optics-.27)/.73),ready=smooth(optics/.27);
+    const twist=-(.104+.056*jog)*sinP*gait*(1-.79*raised);
+    torso.rotation.set(-lean-.012*breath-landing*.6-.030*raised,twist,.021*gait*cosP+sway,'YXZ');
     torso.position.set(0,.0024*breath,firstPerson?.103:0);
-    pack.rotation.set(.013*gait*Math.sin(phase*2-.46),-twist*.21,-.013*gait*sinP);
-    pack.position.y=.011*gait*Math.cos(phase*2-.57);
+    pack.rotation.set(.016*gait*Math.sin(phase*2-.46)+packTilt,-twist*.26-.23*sway,-.015*gait*sinP);
+    pack.position.y=.012*gait*Math.cos(phase*2-.57);
     const pan=(state.viewYaw??yaw)-yaw;
-    head.rotation.set(lean+clamp((state.pitch??state.viewPitch??0)*.54,-.48,.35)-.048,
-      clamp(Math.atan2(Math.sin(pan),Math.cos(pan))*.55,-.93,.93)-twist*.79,-sway*.71,'YXZ');
+    const eyePitch=state.pitch??state.viewPitch??0;
+    head.rotation.set(lean+mix(clamp(eyePitch*.54,-.48,.35),clamp(eyePitch*.93,-.53,.46),raised)-.048,
+      clamp(Math.atan2(Math.sin(pan),Math.cos(pan))*mix(.55,.81,raised),-.93,.93)-twist*.79,-sway*.71,'YXZ');
+    // Lead the hands to the chest, then bring the eyecups to the face.
+    // The physical prop is not rendered from inside its view cone.
+    binoculars.visible=!firstPerson&&optics>.245;
+    if(ready>.0001){
+      propGoal.set(0,.160,-.185).applyQuaternion(head.quaternion).add(head.position);
+      propGoal.y+=.0013*breath;
+      binoculars.position.copy(restProp).lerp(propGoal,raised);
+      binoculars.quaternion.copy(mountQ).slerp(head.quaternion,raised);
+    }
     for(const l of arms){
       const s=l.s, stroke=-s*Math.sin(phase-.10)*gait;
       l.upper.rotation.set(-.112-.215*jog+stroke*(.326+.292*jog),
         s*.09,s*(.119+.057*jog+.49*air+.043*stroke),'ZXY');
       l.elbow.rotation.set(.304+.103*gait+.728*jog+.174*stroke+.121*air,0,-s*(.09+jog*.15));
       l.wrist.rotation.set(.012+.072*stroke,s*.03,-s*.046);
+      if(ready<=.0001)continue;
+      // A forearm solver makes the hand stay on the lens barrel as it rises.
+      // First-person hands remain an eyelid-width outside the small field stop.
+      const spread=firstPerson?mix(.074,.133,raised):.061, zEye=firstPerson?-.055*raised:0;
+      handGoal.set(s*spread,-.013,-.012+zEye).applyQuaternion(binoculars.quaternion).add(binoculars.position);
+      palmQ.copy(binoculars.quaternion).multiply(handQ.setFromEuler(euler.set(1.45,-s*.10,-s*.46,'YXZ')));
+      handGoal.add(tip.set(0,.083,0).applyQuaternion(palmQ));
+      hand.copy(down).multiplyScalar(forearm).applyQuaternion(l.elbow.quaternion)
+        .addScaledVector(down,upperArm).applyQuaternion(l.upper.quaternion).add(l.skin.position)
+        .lerp(handGoal,ready);
+      handQ.copy(l.upper.quaternion).multiply(l.elbow.quaternion).multiply(l.wrist.quaternion).slerp(palmQ,ready);
+      d.subVectors(hand,l.skin.position);
+      const distance=clamp(d.length(),.096,upperArm+forearm-.003);
+      d.normalize();
+      bend.set(s*.70,-.91,-.30).addScaledVector(d,-(s*.70*d.x-.91*d.y-.30*d.z)).normalize();
+      const a=(upperArm*upperArm-forearm*forearm+distance*distance)/(2*distance);
+      upLeg.copy(d).multiplyScalar(a).addScaledVector(bend,Math.sqrt(Math.max(0,upperArm*upperArm-a*a)));
+      lowLeg.copy(d).multiplyScalar(distance).sub(upLeg);
+      hipTwist.setFromUnitVectors(down,upLeg.normalize());
+      elbowSolver.setFromUnitVectors(down,lowLeg.normalize());
+      l.upper.quaternion.copy(hipTwist);
+      l.elbow.quaternion.copy(hipTwist).invert().multiply(elbowSolver);
+      l.wrist.quaternion.copy(elbowSolver).invert().multiply(handQ);
     }
   }
   function dispose(){
@@ -687,3 +830,4 @@ export async function createAvatar(T,scene){
   }
   return {group,update,dispose};
 }
+
