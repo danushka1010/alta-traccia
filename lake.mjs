@@ -1,4 +1,4 @@
-import {Reflector} from './Reflector.js';
+import {Reflector} from './Reflector.js?v=7';
 import {outer as antornoOuter,inner as antornoInner,lakeY as antornoY} from './lake-shore.mjs';
 const antorno={outer:antornoOuter,inner:antornoInner,height:antornoY,center:{x:-2648,z:3118},rect:[-2726,2976,-2566,3259],name:'Озеро Анторно'};
 function naturalShore(points){
@@ -240,7 +240,12 @@ export function createLake(THREE,scene,terrain,renderer,readSun,region){
     if(score<rank){rank=score;p={x,z};}
   }
   return {
-    center:CENTER,start:p,contains:inLake,name:profile.name,
+    center:CENTER,start:p,contains:inLake,name:profile.name,height:water.position.y,
+    mirrorHeight(camera){
+      const {x,y,z}=camera.position;
+      return enabled&&y>=water.position.y-.005&&Math.hypot(x-CENTER.x,z-CENTER.z)<1600.01
+        ?water.position.y:NaN;
+    },
     update(t,camera,binocular=false){
       const pos=camera.position||camera;
       frame++;u.time.value=t;u.winterWeight.value=terrain.winter?.value??0;water.visible=Math.hypot(pos.x-CENTER.x,pos.z-CENTER.z)<1600;

@@ -344,12 +344,23 @@ function routeDetail(T){
   return tex;
 }
 function routeUltraShader(mat,preset,micro,cold){
-  mat.customProgramCacheKey=()=>preset()==='ultra'?'via101-surface-ultra-a':'via101-surface';
+  mat.customProgramCacheKey=()=>preset()==='ultra'?'via101-surface-ultra-b':'via101-exterior-b';
   mat.onBeforeCompile=shader=>{
     // Use the existing roof UVs for a broken snow blanket. Window, stone,
     // timber and signage ranges stay untouched. No additional texture fetch.
     shader.uniforms.uHutCold=cold;
-    shader.fragmentShader='uniform float uHutCold;\n'+shader.fragmentShader.replace(
+    shader.vertexShader='attribute float routeFace; varying float vRouteFace;\n'+shader.vertexShader.replace(
+      '#include <begin_vertex>','#include <begin_vertex>\n vRouteFace=routeFace;');
+    shader.fragmentShader='uniform float uHutCold; varying float vRouteFace;\n'+shader.fragmentShader.replace(
+      '#include <clipping_planes_fragment>',`
+        #include <clipping_planes_fragment>
+        // Prevent centimetre-thin opposite skins sharing one distant depth
+        // value. Distinct from an offset: terrain still occludes the hut.
+        if(vRouteFace>.5&&!gl_FrontFacing)discard;
+        // Roof ribs are represented by mipmapped standing seams when the
+        // hardware can't separate both surfaces (narrow scope included).
+        if(vRouteFace>1.5&&vViewPosition.z>115.)discard;
+      `).replace(
       '#include <metalnessmap_fragment>',`
         #include <metalnessmap_fragment>
         #ifdef USE_MAP
@@ -402,28 +413,52 @@ function routeUltraShader(mat,preset,micro,cold){
 // Batch utilities. All geometry in each distance band is collapsed to a single
 // mesh with vertex tinting, UVs and deliberately flat normals at joinery edges.
 function builder(T,tex,material) {
-  const positions=[],colors=[],uvs=[],cache=new Map();
-  let c=1,s=0;
+  const positions=[],colors=[],uvs=[],sideFlags=[],cache=new Map();
+  let c=1,s=0,sideFlag=0;
   function turn(yaw=0){c=Math.cos(yaw);s=Math.sin(yaw)}
   function vertex(p,color,u,v,ao=1) {
     positions.push(p[0]*c+p[2]*s,p[1],p[2]*c-p[0]*s);
     colors.push(color.r*ao,color.g*ao,color.b*ao);
-    uvs.push(u,v);
+    uvs.push(u,v);sideFlags.push(sideFlag);
   }
   function face(a,b,e,d,tint=0xffffff,kind='none',shade=1,mirror=false,crop=1) {
+    const saved=sideFlag;let flipped=false;
+    if(kind==='tin'){
+      const up=(b[2]-a[2])*(e[0]-a[0])-(b[0]-a[0])*(e[2]-a[2]);
+      if(Math.abs(up)>1.e-6){
+        flipped=up<0;
+        sideFlag=Math.max(1,sideFlag);
+      }
+    }
     let color=cache.get(tint);
     if(!color){color=new T.Color(tint);cache.set(tint,color);}
     let [u,v,w,h]=tex[kind]||tex.none;
     if(mirror){const tmp=w;w=u;u=tmp}
     if(crop<1)h=v+(h-v)*crop;
-    vertex(a,color,u,v,shade);vertex(b,color,w,v,shade);vertex(e,color,d?w:(u+w)/2,h);
-    if(d){vertex(a,color,u,v,shade);vertex(e,color,w,h);vertex(d,color,u,h)}
+    vertex(a,color,u,v,shade);
+    if(flipped){
+      vertex(e,color,d?w:(u+w)/2,h);vertex(b,color,w,v,shade);
+      if(d){vertex(a,color,u,v,shade);vertex(d,color,u,h);vertex(e,color,w,h);}
+    } else {
+      vertex(b,color,w,v,shade);vertex(e,color,d?w:(u+w)/2,h);
+      if(d){vertex(a,color,u,v,shade);vertex(e,color,w,h);vertex(d,color,u,h);}
+    }
+    sideFlag=saved;
+  }
+  function under(a,b,e,d,tint,kind,shade=1){
+    const up=(b[2]-a[2])*(e[0]-a[0])-(b[0]-a[0])*(e[2]-a[2]);
+    if(up>0){if(d)[b,d]=[d,b];else [b,e]=[e,b];}
+    sideFlag=1;face(a,b,e,d,tint,kind,shade);sideFlag=0;
+  }
+  function seam(...args){
+    sideFlag=2;face(...args);sideFlag=0;
   }
   function panel(x,y,z,w,h,tint,kind,shade=1,mirror=false) {
     const a=w/2,b=h/2;
     face([x-a,y-b,z],[x+a,y-b,z],[x+a,y+b,z],[x-a,y+b,z],tint,kind,shade,mirror);
   }
-  function box(x,y,z,w,h,d,tint,kind='none',shade=1) {
+  function box(x,y,z,w,h,d,tint,kind='none',shade=1,skip=0) {
+    sideFlag=1;
     const a=x-w*.5,b=x+w*.5,l=y-h*.5,t=y+h*.5,p=z-d*.5,q=z+d*.5;
     function side(ax,az,bx,bz){
       const strips=kind==='stone'?Math.ceil(Math.hypot(bx-ax,bz-az)/4.0):1;
@@ -434,15 +469,18 @@ function builder(T,tex,material) {
         face([u,l,v],[x,l,z],[x,t,z],[u,t,v],tint,kind,shade,i%2>0,crop);
       }
     }
-    side(a,q,b,q);side(b,p,a,p);side(b,q,b,p);side(a,p,a,q);
-    face([a,t,q],[b,t,q],[b,t,p],[a,t,p],tint);
-    face([a,l,p],[b,l,p],[b,l,q],[a,l,q],tint);
+    if(!(skip&1))side(a,q,b,q);if(!(skip&2))side(b,p,a,p);
+    if(!(skip&4))side(b,q,b,p);if(!(skip&8))side(a,p,a,q);
+    if(!(skip&16))face([a,t,q],[b,t,q],[b,t,p],[a,t,p],tint);
+    if(!(skip&32))face([a,l,p],[b,l,p],[b,l,q],[a,l,q],tint);
+    sideFlag=0;
   }
   function result(name,cast=true) {
     const g=new T.BufferGeometry();
     g.setAttribute('position',new T.Float32BufferAttribute(positions,3));
     g.setAttribute('color',new T.Float32BufferAttribute(colors,3));
     g.setAttribute('uv',new T.Float32BufferAttribute(uvs,2));
+    g.setAttribute('routeFace',new T.Uint8BufferAttribute(sideFlags,1));
     g.computeVertexNormals();g.computeBoundingSphere();
     const mesh=new T.Mesh(g,material);mesh.name=name;
     mesh.castShadow=cast;mesh.receiveShadow=true;return mesh;
@@ -457,7 +495,7 @@ function builder(T,tex,material) {
     const add=(xx,yy)=>vertex([xx,yy,z],color,cu(xx),cv(yy),.96);
     add(x,y); add(X,y); add(X,Y); add(x,y); add(X,Y); add(x,Y);
   }
-  return {face,box,panel,turn,result,aurWall};
+  return {face,box,panel,turn,result,aurWall,under,seam};
 }
 
 const huts={
@@ -472,7 +510,7 @@ function pitched(b,half,depth,eave,rise,metal,wood,angle=0) {
   for(const side of [0,Math.PI]){
     b.turn(angle+side);
     b.face([-H,Y,D],[H,Y,D],[H,peak,0],[-H,peak,0],metal,'tin',.83);
-    b.face([-H,Y-.16,D],[-H,peak-.16,0],[H,peak-.16,0],[H,Y-.16,D],wood,'wood');
+    b.under([-H,Y-.16,D],[-H,peak-.16,0],[H,peak-.16,0],[H,Y-.16,D],wood,'wood');
     b.box(0,Y-.09,D,H*2,.21,.12,wood);
     b.box(0,Y+.025,D+.052,H*2+.16,.092,.14,0x77736e);
     b.turn(angle+side+Math.PI/2);
@@ -785,8 +823,8 @@ function buildAuronzo(shell,fine,far,site,r){
       for(let x=-span+.35;x<span;x+=1.03){
         if(front&&Math.abs(x)<3.26)continue;
         const A=[x-.022,lip+.005,z+.47],B=[x+.022,lip+.005,z+.47],C=[x,lip+.048,z+.47];
-        fine.face(A,C,[x,P+.043,0],[x-.022,P+.005,0],roof,'tin',.73);
-        fine.face(C,B,[x+.022,P+.005,0],[x,P+.043,0],roof,'tin');
+        fine.seam(A,C,[x,P+.043,0],[x-.022,P+.005,0],roof,'tin',.73);
+        fine.seam(C,B,[x+.022,P+.005,0],[x,P+.043,0],roof,'tin');
       }
     }
     if(front){
@@ -972,8 +1010,8 @@ function refuge(staticB,fine,far,site,index,r) {
         const x=(2*(u-5)/502-1)*(span+.47);
         const A=[x-.026,lipY+.005,z+.47],B=[x+.026,lipY+.005,z+.47];
         const C=[x,lipY+.048,z+.47],P=h+cfg.rise;
-        fine.face(A,C,[x,P+.045,0],[x-.026,P+.005,0],cfg.roof,'tin',.69);
-        fine.face(C,B,[x+.026,P+.005,0],[x,P+.045,0],cfg.roof,'tin');
+        fine.seam(A,C,[x,P+.045,0],[x-.026,P+.005,0],cfg.roof,'tin',.69);
+        fine.seam(C,B,[x+.026,P+.005,0],[x,P+.045,0],cfg.roof,'tin');
       }
       fine.box(0,lipY-.057,z+.546,span*2+.93,.135,.077,0x5d605c);
       for(const s of [-1,1]){
@@ -1048,8 +1086,9 @@ function chapel(b,f,site) {
     for(const s of sides){
       const P=(u,v,h=0)=>[x+s*u,H-slope*Math.abs(u)+h,z+s*v];
       b.face(P(R,F),P(R,-F),P(0,-F),P(0,F),0x959796,'tin',.82);
-      b.face(P(R,-F,-t),P(R,F,-t),P(0,F,-t),P(0,-F,-t),larch,'rail',.57);
-      b.face(P(-W,D+.012,-.57*t),P(W,D+.012,-.57*t),P(0,D+.012,-.57*t),null,wood?larch:lime,wood?'wood':'wash');
+      b.under(P(R,-F,-t),P(R,F,-t),P(0,F,-t),P(0,-F,-t),larch,'rail',.57);
+      const gableY=wood?3.18:6.74,gableFace=(u,y)=>[x+s*u,y,z+s*D];
+      b.face(gableFace(-W,gableY),gableFace(W,gableY),gableFace(0,H-.57*t),null,wood?larch:lime,wood?'wood':'wash');
       b.box(x+s*R,Y-.51*t,z,t*.68,t*1.18,2*F,larch);
       for(const m of sides){
         const A=m<0?-R:0,B=m<0?0:R;
@@ -1075,12 +1114,13 @@ function chapel(b,f,site) {
   }
   // Recess the whole porch instead of drawing a gate on top of a flat wall.
   const r=.57,y=2.0,inset=.25,peak=5.975,slope=.96;
-  b.box(0,.45-base*.5,-inset*.5-.014,2*w+.056,base+.9,2*d-inset+.028,granite,'stone',.86);
-  b.box(0,2.04,-inset*.5,2*w,2.28,2*d-inset,lime,'wash');
+  b.box(0,.45-base*.5,-inset*.5-.014,2*w+.056,base+.9,2*d-inset+.028,granite,'stone',.86,1);
+  b.panel(0,.45-base*.5,d-inset,2*r,base+.9,granite,'stone',.77);
+  b.box(0,2.04,-inset*.5,2*w,2.28,2*d-inset,lime,'wash',1,1);
   for(const s of sides){
     const x=s*(w+r)/2;
-    b.box(x+s*.014,.45-base*.5,d-inset*.5+.014,w-r+.028,base+.9,inset+.028,granite,'stone',.86);
-    b.box(x,2.04,d-inset*.5,w-r,2.28,inset,0xece5d6);
+    b.box(x+s*.014,.45-base*.5,d-inset*.5+.014,w-r+.028,base+.9,inset+.028,granite,'stone',.86,2);
+    b.box(x,2.04,d-inset*.5,w-r,2.28,inset,0xece5d6,'none',1,2);
     f.box(s*(w-.13),2.01,d-.111,.30,2.095,.37,0xf4ebdc);
     f.box(s*(w+.009),.924,0,.105,.08,2*d+.105,0xc2b6a1,'rock');
     f.box(x,.924,d,w-r,.08,.121,0xd4c9bc,'rock');
@@ -1146,7 +1186,7 @@ function chapel(b,f,site) {
   b.turn();f.turn();
   // Masonry courses stay human-sized on the taller, narrower campanile.
   const x=2.55,z=-2.69;
-  for(let i=0;i<4;i++)b.box(x,i===0?.65-base*.5:1.3*(i+.5),z,1.08,1.3+(i===0?base:0),1.08,granite,'stone',i%2?.95:.88);
+  for(let i=0;i<4;i++)b.box(x,i===0?.65-base*.5:1.3*(i+.5),z,1.08,1.3+(i===0?base:0),1.08,granite,'stone',i%2?.95:.88,(i===0?0:32)|(i===3?0:16));
   b.box(x,5.214,z,1.206,.14,1.206,0xcebea7,'rock');
   // Fit lead flashing to the inclined joint between the two structures.
   const apron=(u,v,h)=>[x+u*.561,peak-(x+u*.561)*slope+h,z+v*.561];
@@ -1190,7 +1230,7 @@ function locatelli6(shell,fine,far,site,r) {
   for(const back of [false,true]){
     turn(back?Math.PI:0);
     shell.face([-W,lip,D],[W,lip,D],[W,top,0],[-W,top,0],metal,'tin');
-    shell.face([-W,lip-.18,D],[-W,top-.18,0],[W,top-.18,0],[W,lip-.18,D],beam,'wood');
+    shell.under([-W,lip-.18,D],[-W,top-.18,0],[W,top-.18,0],[W,lip-.18,D],beam,'wood');
     for(const sign of both){
       const inner=back?0:2.68,len=W-inner,mid=sign*(W+inner)/2;
       shell.box(mid,lip-.096,D,len,.205,.096,beam);
@@ -1212,8 +1252,8 @@ function locatelli6(shell,fine,far,site,r) {
     }
     for(let i=-14;i<=14;i++){
       const x=i*.773;
-      fine.face([x-.025,lip+.004,D],[x,lip+.047,D],[x,top+.046,0],[x-.025,top+.004,0],metal,'tin',.67);
-      fine.face([x,lip+.047,D],[x+.025,lip+.004,D],[x+.025,top+.004,0],[x,top+.046,0],metal,'tin');
+      fine.seam([x-.025,lip+.004,D],[x,lip+.047,D],[x,top+.046,0],[x-.025,top+.004,0],metal,'tin',.67);
+      fine.seam([x,lip+.047,D],[x+.025,lip+.004,D],[x+.025,top+.004,0],[x,top+.046,0],metal,'tin');
     }
   }
   turn(0);
@@ -1268,8 +1308,8 @@ function locatelli6(shell,fine,far,site,r) {
     };
     const line=(x,dy)=>[[x,peak-Math.abs(x)+dy,edge],[x,peak-Math.abs(x)+dy,(top-peak+Math.abs(x)-dy)/slope]];
     const [p,P]=line(0,0),[q,Q]=line(xx,0),[u,U]=line(0,-.15),[v,V]=line(xx,-.15);
-    if(sign>0){shell.face(q,Q,P,p,metal,'tin');shell.face(u,U,V,v,beam,'wood')}
-    else {shell.face(Q,q,p,P,metal,'tin');shell.face(v,V,U,u,beam,'wood')}
+    if(sign>0){shell.face(q,Q,P,p,metal,'tin');shell.under(u,U,V,v,beam,'wood')}
+    else {shell.face(Q,q,p,P,metal,'tin');shell.under(v,V,U,u,beam,'wood')}
     strip(shell,0,xx,peak,low,edge,.18,beam);
     strip(fine,0,xx,peak+.029,low+.029,edge+.022,.061,oxblood);
     strip(fine,0,x,peak-.12,eave-.12,Z+.074,.131,beam);
@@ -1278,7 +1318,7 @@ function locatelli6(shell,fine,far,site,r) {
     for(let z=edge-.47;z>Q[2]+.05;z-=.672){
       const a=[xx,low+.009,z-.024],b=[xx,low+.047,z],c=[xx,low+.009,z+.024];
       const l=[0,peak+.009,z-.024],m=[0,peak+.047,z],n=[0,peak+.009,z+.024];
-      fine.face(a,b,m,l,metal,'tin',.73);fine.face(b,c,n,m,metal,'tin');
+      fine.seam(a,b,m,l,metal,'tin',.73);fine.seam(b,c,n,m,metal,'tin');
     }
     // Splayed braces below the cantilever.
     for(const cx of [1.57,2.494]){
@@ -1577,10 +1617,16 @@ export function createRoute(T,scene,terrain,initialQuality='high') {
   // centimetres ahead of the wall. Draw only this distant batch biased toward
   // the viewer. Real window frames replace it completely on approach or zoom.
   farPaint.polygonOffset=true;farPaint.polygonOffsetFactor=-.22;farPaint.polygonOffsetUnits=-5;
+  const distantJoinery=material.clone();distantJoinery.name='Tre Cime • magnified joinery';
+  distantJoinery.polygonOffset=true;distantJoinery.polygonOffsetUnits=-1;distantJoinery.polygonOffsetFactor=0;
   const cold={value:0};
   function setWinter(enabled){cold.value=Number.isFinite(enabled)?clamp(enabled,0,1):enabled?1:0;}
-  for(const mat of [material,farPaint]) routeUltraShader(mat,()=>quality,micro,cold);
-  let lastX=NaN,lastZ=NaN,lastOptics=1;
+  const buildingMats=[material,farPaint,distantJoinery];
+  // The non-drawing group exposes every lighting variant to sky.bindHaze at
+  // boot, including the optical joinery variant not yet used by any mesh.
+  group.material=buildingMats;
+  for(const mat of buildingMats)routeUltraShader(mat,()=>quality,micro,cold);
+  let lastX=NaN,lastZ=NaN,lastOptics=1,lastCamera=null;
   function setQuality(next='high'){
     if(next!=='low'&&next!=='ultra')next='high';
     if(next===quality)return;
@@ -1589,19 +1635,22 @@ export function createRoute(T,scene,terrain,initialQuality='high') {
     if(next==='ultra'&&map&&!micro.value)micro.value=routeDetail(T);
     const aniso=next==='ultra'?16:next==='high'?8:2,data=next==='low'?null:surface;
     for(const tex of [map,data])if(tex&&tex.anisotropy!==aniso){tex.anisotropy=aniso;tex.needsUpdate=true;}
-    for(const mat of [material,farPaint]){
+    for(const mat of buildingMats){
       mat.bumpMap=data;mat.roughnessMap=data;mat.metalnessMap=data;
       mat.bumpScale=.047;mat.metalness=data ? .66 : 0;mat.needsUpdate=true;
     }
-    if(finite(lastX)&&finite(lastZ))update(lastX,lastZ,1,lastOptics);
+    if(finite(lastX)&&finite(lastZ))update(lastX,lastZ,1,lastOptics,lastCamera);
   }
   const build=()=>builder(T,tex,material);
   const track=routePath(terrain),markers=terrain.waypoints||[],r=rand(311019);
-  const draw=[],obstacles=terrain.obstacles??=[],solids=[];
-  const set=(mesh,p,yaw,distance,shadow,near=0)=>{
+  const draw=[],houses=[],obstacles=terrain.obstacles??=[],solids=[];
+  const lensFrustum=new T.Frustum(),lensMatrix=new T.Matrix4();
+  const set=(mesh,p,yaw,distance=0,shadow=0)=>{
     mesh.position.set(p.x,p.y??terrain.height(p.x,p.z),p.z);mesh.rotation.y=yaw;
     mesh.updateMatrix();mesh.matrixAutoUpdate=false;
-    draw.push({mesh,p,d2:distance*distance,near:near*near,shadow:shadow*shadow});group.add(mesh);
+    if(distance)draw.push({mesh,p,d2:distance*distance,shadow:shadow*shadow});
+    group.add(mesh);
+    return mesh;
   };
   if(track.length>0){
     for(let n=0;n<Math.min(5,markers.length);n++){
@@ -1610,15 +1659,19 @@ export function createRoute(T,scene,terrain,initialQuality='high') {
       if(huts[n]){
         const place=placeHut(terrain,v,waypoint,n,track,m);
         if(place){
-          const b=build(),fine=build();
+          const b=build(),fine=build(),label=waypoint.name||'Rifugio';
+          let far=null;
           if(n===1)chapel(b,fine,place);
           else {
-            const far=builder(T,tex,farPaint);
-            refuge(b,fine,far,place,n,r);
-            set(far.result('Finestre lontane • '+(waypoint.name||'Rifugio'),false),place,place.yaw,2200,0,210);
+            const simplified=builder(T,tex,farPaint);
+            refuge(b,fine,simplified,place,n,r);
+            far=set(simplified.result('Finestre lontane • '+label,false),place,place.yaw);
           }
-          set(b.result(waypoint.name||'Rifugio'),place,place.yaw,7500,180);
-          set(fine.result('Serramenti • '+(waypoint.name||'Rifugio')),place,place.yaw,210,75);
+          const shell=set(b.result(label),place,place.yaw);
+          const close=set(fine.result('Serramenti • '+label),place,place.yaw);
+          const sphere=shell.geometry.boundingSphere.clone().applyMatrix4(shell.matrix);
+          sphere.radius+=2.2;
+          houses.push({p:place,shell,close,far,sphere,usingFine:false});
           const footprint={...place,hx:place.hx+.11,hz:place.hz+.15};
           obstacles.push(footprint);solids.push(footprint);
           flank=(place.x-v.x)*v.dz-(place.z-v.z)*v.dx>0?1:-1;
@@ -1643,14 +1696,48 @@ export function createRoute(T,scene,terrain,initialQuality='high') {
     }
   }
   const birds=choughs(T,terrain,group);
-  function update(x,z,dt,opticsZoom=1){
-    lastX=x;lastZ=z;lastOptics=opticsZoom;
-    const zoom=finite(opticsZoom)?clamp(opticsZoom,1,3.4)**2:1;
-    const detail=quality==='ultra'?1.89:quality==='low' ? .485 : 1;
-    for(const item of draw){
-      const d=(item.p.x-x)**2+(item.p.z-z)**2,bound=item.d2===44100?detail:1;
-      item.mesh.visible=d<item.d2*zoom*bound&&d>=item.near*zoom*detail;item.mesh.castShadow=d<item.shadow;
+  function houseLODs(camera,power){
+    const scoped=power>1.015, usingFrustum=scoped&&camera?.isPerspectiveCamera;
+    if(usingFrustum){
+      camera.updateWorldMatrix(true,false);
+      lensMatrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+      lensFrustum.setFromProjectionMatrix(lensMatrix,T.WebGLCoordinateSystem,camera.reversedDepth);
     }
+    const detail=quality==='ultra'?1.89:quality==='low'?.485:1;
+    for(const h of houses){
+      const d=(h.p.x-lastX)**2+(h.p.z-lastZ)**2;
+      const magnify=scoped&&(!usingFrustum||lensFrustum.intersectsSphere(h.sphere))?power:1;
+      // Use image scale, not the capped cutoff for rocks and trail markers.
+      // Keep the painted windows and real window surrounds mutually exclusive.
+      const hysteresis=magnify>1&&h.usingFine?1.11:1;
+      const range2=44100*magnify*magnify*(magnify<=1?detail:Math.max(.84,detail))*hysteresis;
+      h.usingFine=d<range2;
+      h.shell.visible=d<5625e4*(magnify>1?2.56:1);
+      h.close.visible=h.shell.visible&&h.usingFine;
+      if(h.far)h.far.visible=h.shell.visible&&!h.usingFine&&d<(2200*Math.min(5,magnify))**2;
+      h.shell.castShadow=d<32400;
+      h.close.castShadow=d<5625;
+      // One depth quantum for a window/beam at long range, not a biased
+      // whole building. Near-material and winter maps stay identical.
+      h.close.material=magnify>1&&d>62500&&d<4840000?distantJoinery:material;
+    }
+  }
+  function updateOptics(camera,power=1){
+    power=clamp(finite(power)?power:1,1,20);
+    if(power<=1.015&&lastOptics<=1.015)return;
+    lastOptics=power;lastCamera=power>1.015?camera:null;
+    houseLODs(lastCamera,power);
+  }
+  function update(x,z,dt,opticsZoom=1,camera=null){
+    lastX=x;lastZ=z;
+    const power=clamp(finite(opticsZoom)?opticsZoom:1,1,20);
+    lastOptics=power;lastCamera=power>1.015?camera:null;
+    const zoom=Math.min(3.4,power)**2;
+    for(const item of draw){
+      const d=(item.p.x-x)**2+(item.p.z-z)**2;
+      item.mesh.visible=d<item.d2*zoom;item.mesh.castShadow=d<item.shadow;
+    }
+    houseLODs(lastCamera,power);
     birds.position(x,z);
     if(dt===0)birds.fly(0);
   }
@@ -1658,12 +1745,12 @@ export function createRoute(T,scene,terrain,initialQuality='high') {
     group.removeFromParent();
     const used=new Set();
     group.traverse(o=>{if(o.geometry)used.add(o.geometry)});
-    used.forEach(g=>g.dispose());material.dispose();farPaint.dispose();map?.dispose();surface?.dispose();micro.value?.dispose();birds.material.dispose();
+    used.forEach(g=>g.dispose());buildingMats.forEach(m=>m.dispose());map?.dispose();surface?.dispose();micro.value?.dispose();birds.material.dispose();
     for(const s of solids){const i=obstacles.indexOf(s);if(i>=0)obstacles.splice(i,1)}
   }
   const start=terrain.start||markers[0]||{x:0,z:0};
   setQuality(initialQuality);update(start.x,start.z,0);
-  return {group,update,animate:birds.fly,checkPoints:markers,setQuality,setWinter,dispose};
+  return {group,update,updateOptics,animate:birds.fly,checkPoints:markers,setQuality,setWinter,dispose};
 }
 
 // All sound is made on-device after a gesture. No microphone, network,

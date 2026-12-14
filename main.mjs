@@ -1,16 +1,17 @@
 import * as THREE from './three.module.min.js';
-import {createTerrain} from './terrain.mjs?v=6';
-import {createEcology} from './ecology.mjs?v=6';
-import {createAvatar} from './avatar.mjs?v=6';
-import {createHike} from './hike.mjs?v=6';
+import {createTerrain} from './terrain.mjs?v=7';
+import {createEcology} from './ecology.mjs?v=7';
+import {createAvatar} from './avatar.mjs?v=7';
+import {createHike} from './hike.mjs?v=7';
 import {createSky} from './sky.mjs?v=6';
-import {createRoute,createAmbience} from './route.mjs?v=6';
+import {createRoute,createAmbience} from './route.mjs?v=7';
 import {createMap} from './map.mjs?v=6';
-import {createLake} from './lake.mjs?v=6';
+import {createLake} from './lake.mjs?v=7';
 import {createTracks} from './tracks.mjs?v=5';
-import {limides} from './limides.mjs?v=6';
-import {createCharacterEditor,loadLook,applyLook} from './creator.mjs?v=6.1';
-import {estimateTerrainDistance,binocularFrame} from './optics.mjs?v=5';
+import {limides} from './limides.mjs?v=7';
+import {createLimidesSigns} from './limides-signs.mjs?v=7';
+import {createCharacterEditor,loadLook,applyLook} from './creator.mjs?v=7';
+import {estimateTerrainDistance,binocularFrame,MIN_SCOPE,MAX_SCOPE} from './optics.mjs?v=7';
 
 const el=id=>document.getElementById(id);
 const set=(id,s)=>{const e=el(id);if(e.textContent!==s)e.textContent=s;};
@@ -22,13 +23,14 @@ const game=el('game');
 const visited=new Set();
 let scene,camera,renderer,terrain,sky,hike,avatar,ecology,route,lake,map,sound,tracks;
 const params=new URLSearchParams(location.search);
-const region=params.get('place')==='limides'?limides:undefined;
+const placeParam=params.get('place');
+const region=placeParam==='tre-cime'||placeParam==='antorno'?undefined:limides;
 const regionalLakeName=region?.name||'Озеро Анторно';
 const regionalTrailName=region?'Перевал Фальцарего':'Тре-Чиме-ди-Лаваредо';
 const requestedQuality=params.get('quality');
 function regionURL(destination){
   const url=new URL(location.href);
-  if(destination)url.searchParams.set('place',destination);else url.searchParams.delete('place');
+  url.searchParams.set('place',destination||'tre-cime');
   return url.href;
 }
 let savedQuality=0;
@@ -71,13 +73,18 @@ function syncOptics(state,time){
     scopeVisible=active;show('optics',active);document.body.classList.toggle('scoping',active);
     el('binocular-btn').setAttribute('aria-pressed',String(active));
     if(active)opticsAt=-Infinity;
+    // Near detail matters less behind the lenses; a less aggressive near
+    // plane increases far depth precision without affecting ordinary hiking.
+    const near=active?.28:.06;
+    if(camera.near!==near){camera.near=near;camera.updateProjectionMatrix();}
+    if(!modal)resize();else pendingResize=true;
   }
   if(!active)return;
   layOutOptic(innerWidth,innerHeight);
   const zoom=state.zoom??6;
   const opacity=String(Math.min(1,Math.max(0,blend*1.48-.06)));
   if(opacity!==opticOpacity){opticOpacity=opacity;el('optics').style.opacity=opacity;}
-  if(displayedZoom!==zoom){displayedZoom=zoom;el('optics').setAttribute('data-zoom',String(zoom));set('optic-mag',fmt.format(zoom)+'×');el('optic-minus').disabled=zoom<=4;el('optic-plus').disabled=zoom>=10;}
+  if(displayedZoom!==zoom){displayedZoom=zoom;el('optics').setAttribute('data-zoom',String(zoom));set('optic-mag',fmt.format(zoom)+'×');el('optic-minus').disabled=zoom<=MIN_SCOPE;el('optic-plus').disabled=zoom>=MAX_SCOPE;}
   if(time-opticsAt<220)return;
   opticsAt=time;
   camera.getWorldDirection(rangeDir);
@@ -88,12 +95,12 @@ function toggleBinocular(v){
   if(!entered||modal||!hike?.setBinocular)return;
   const on=v??!hike.state.binocular;
   hike.setBinocular(on);forceHud=true;
-  if(on){show('toast',false);set('optic-hint',touch?'− / +: кратность':'Колесо: 4–10× · F: убрать');}
+  if(on){show('toast',false);set('optic-hint',touch?'− / +: 4–20×':'Колесо: 4–20× · F: убрать');}
   syncOptics(hike.state,performance.now());
 }
 function nudgeZoom(delta){
   if(!entered||modal||!hike?.state.binocular)return;
-  hike.setZoom?.((hike.state.zoom??6)+delta);
+  const z=hike.state.zoom??6;hike.setZoom?.(z+delta*(z>=10?2:1));
   syncOptics(hike.state,performance.now());
 }
 const markerNames=['Приют Ауронцо','Часовня Альпини','Приют Лаваредо','Перевал Лаваредо','Приют Локателли'];
@@ -118,7 +125,7 @@ async function boot(){
   sky=await createSky(THREE,scene,renderer,terrain.winter,region);
   lake=createLake(THREE,scene,terrain,renderer,()=>sky.sun,region);
   terrain.lakeStart=lake?.start;
-  route=region?{update(){}}:createRoute(THREE,scene,terrain,modeGraphics());
+  route=region?createLimidesSigns(THREE,scene,terrain):createRoute(THREE,scene,terrain,modeGraphics());
   set('load','Добавляю тропы, лес и туриста…');
   await new Promise(resolve=>requestAnimationFrame(resolve));
   ecology=createEcology(THREE,scene,terrain);
@@ -136,13 +143,14 @@ async function boot(){
   tracks=createTracks(THREE,scene,terrain);
   hikerPose.onFootContact=(...a)=>{if(!hike.state.flying&&!hike.state.landingFlight)tracks.place(...a);};
   fillDestinations();setSeason(winter,false);setMood(true);configureMenuCamera();
-  if(terrain.update)terrain.update(terrain.start.x,terrain.start.z);
-  ecology.update(terrain.start.x,terrain.start.z,0);route.update(terrain.start.x,terrain.start.z,0);
+  const idlePoint=region&&lake?lake.start:terrain.start;
+  terrain.update?.(idlePoint.x,idlePoint.z);
+  ecology.update(idlePoint.x,idlePoint.z,0);route.update(idlePoint.x,idlePoint.z,0);
   avatar.group.visible=false;
   applyQuality(false);
   document.addEventListener('pointerlockerror',()=>{if(entered&&!touch)notify('Если мышь не захватилась, зажми кнопку и тяни кадр или используй стрелки.');});
   renderer.render(scene,camera);
-  el('play').disabled=el('help').disabled=el('customize').disabled=false;el('directlake').disabled=!lake;set('play',region?'Начать у Лимидеса':'Выйти на тропу');set('load','WASD · C — камера · F — бинокль · Y — админ-панель');
+  el('play').disabled=el('help').disabled=el('customize').disabled=false;el('directlake').disabled=!lake;set('play',region?'Выйти к озеру пешком':'Выйти на тропу');set('load','WASD · C — камера · F — бинокль · Y — админ-панель');
   requestAnimationFrame(tick);
 }
 function configureMenuCamera(){
@@ -165,12 +173,13 @@ function modeGraphics(){
 function resize(){
   if(!renderer||!camera)return;
   const w=Math.max(1,innerWidth),h=Math.max(1,innerHeight);
-  const pixels=quality===3?5600000:quality===1?3400000:quality===2?1850000:2700000;
+  const scopeAA=scopeVisible&&!software&&modeGraphics()!=='low'?(touch?1.12:1.19):1;
+  const pixels=(quality===3?5600000:quality===1?3400000:quality===2?1850000:2700000)*scopeAA;
   const device=devicePixelRatio||1;
   const want=quality===3?Math.min(Math.max(device,1.4),touch?1.64:2.20):
     quality===1?Math.min(device,touch?1.35:1.65):quality===2?Math.min(1,device):autoDpr;
   const maxSize=Math.max(512,renderer.capabilities.maxTextureSize||4096);
-  const dpr=Math.min(want,Math.sqrt(pixels/(w*h)),maxSize/Math.max(w,h));
+  const dpr=Math.min(want*Math.sqrt(scopeAA),Math.sqrt(pixels/(w*h)),maxSize/Math.max(w,h));
   camera.aspect=w/h;camera.updateProjectionMatrix();
   renderer.setDrawingBufferSize(w,h,dpr);
   layOutOptic(w,h);
@@ -218,17 +227,17 @@ function start(x,z,kind){
   closePanel(false);hike.setActive(true);
   if(!muted)Promise.resolve(sound?.enable()).catch(()=>{});
   if(!touch)hike.pointer?.();
-  notify(spot==='lake'?regionalLakeName+' · свободная прогулка':'WASD — идти · C — камера · M — карта',3900);
+  notify(spot==='lake'?regionalLakeName+' · свободная прогулка':region?'Следуй по тропе к Лимидесу · M — карта':'WASD — идти · C — камера · M — карта',3900);
 }
 function fillDestinations(){
   const points=terrain.waypoints.map((p,i)=>({...p,type:'trail',idx:i}));
   if(lake)points.unshift({...lake.start,name:regionalLakeName,type:'lake'});
-  if(region)points.splice(1,1); // the viewpoint and first station share the shore
+  // Shortcuts inside Limides belong to Y, not the normal hike.
   for(const id of ['destinations','admin-destinations']){
     const d=el(id);d.replaceChildren();
     const change=document.createElement('button');change.className='outline';change.textContent=region?'Вернуться в Тре-Чиме':'Озеро Лимидес';
     change.addEventListener('click',()=>{location.href=regionURL(region?null:'limides');});
-    for(const p of points){
+    for(const p of (region&&id==='destinations'?points.filter(v=>v.idx===0):points)){
       const b=document.createElement('button');b.className='outline';b.textContent=p.name;
       const small=document.createElement('small');small.textContent=Math.round(terrain.height(p.x,p.z))+' м';b.appendChild(small);
       b.addEventListener('click',()=>{if(p.type==='trail')visited.add(p.idx);start(p.x,p.z,p.type);});d.appendChild(b);
@@ -351,10 +360,14 @@ function tick(time){
     // and all per-frame visuals continue independently at the frame rate.
     if(Math.abs(x-tileX)+Math.abs(z-tileZ)>0.002||Math.abs(power-tileZoom)>.005){
       tileX=x;tileZ=z;tileZoom=power;
-      terrain.update?.(x,z);ecology.update(x,z,dt);route.update(x,z,dt,power);
+      terrain.update?.(x,z);ecology.update(x,z,dt);route.update(x,z,dt,power,camera);
     }
   }
-  ecology.animate?.(time*.001,entered?hike.state.x:terrain.start.x,entered?hike.state.z:terrain.start.z);route.animate?.(time*.001);sky.update((!entered||modal)?Math.min(.2,software?.23:.058):dt,camera.position);lake?.update?.(time*.001,camera,hike.state.binocular);renderer.render(scene,camera);
+  const opticalPower=entered?hike.state.opticalPower:1;
+  terrain.updateOptics?.(camera,opticalPower);
+  route.updateOptics?.(camera,opticalPower);
+  const renderFocus=entered?hike.state:region&&lake?lake.start:terrain.start;
+  ecology.animate?.(time*.001,renderFocus.x,renderFocus.z,camera,lake?.mirrorHeight(camera));route.animate?.(time*.001);sky.update((!entered||modal)?Math.min(.2,software?.23:.058):dt,camera.position);lake?.update?.(time*.001,camera,hike.state.binocular);renderer.render(scene,camera);
   if(entered&&!modal&&fpsUi&&raw>0&&raw<2){
     if(!fpsUiAt)fpsUiAt=time;
     fpsUiCount++;fpsUiSum+=raw;
@@ -370,14 +383,14 @@ function tick(time){
   }
 }
 if(region){
-  set('directlake',regionalLakeName);
+  el('directlake').hidden=true;
   set('region-switch','Вернуться в Тре-Чиме');
   set('region-caption','02 / ЛИМИДЕС И ТОФАНА-ДИ-РОЗЕС');
-  set('menu-intro','Небольшое озеро под Фальцарего. Вода, лиственницы и рассвет над Тофаной-ди-Розес.');
+  set('menu-intro','Поднимись по тропе к озеру Лимидес. За берегом откроются лиственницы, отражения и Тофана-ди-Розес.');
   set('region-kicker','ИТАЛИЯ / ЛИМИДЕС');
 }
 el('region-switch').addEventListener('click',()=>{location.href=regionURL(region?null:'limides');});
-el('play').addEventListener('click',()=>region&&lake?start(lake.start.x,lake.start.z,'lake'):start());
+el('play').addEventListener('click',()=>region?start(terrain.start.x,terrain.start.z,'trail'):start());
 el('directlake').addEventListener('click',()=>{if(lake)start(lake.start.x,lake.start.z,'lake');});
 for(const id of ['customize','pause-customize']) el(id).addEventListener('click',()=>creator?.show(characterLook,el(id)));
 el('help').addEventListener('click',()=>openPanel('help'));
@@ -419,6 +432,9 @@ document.addEventListener('keydown',e=>{
   if(e.code==='KeyM'){e.preventDefault();modal==='map'?closePanel(false):openPanel('map');return;}
   if(modal)return;
   if(e.code==='KeyF'){e.preventDefault();toggleBinocular();return;}
+  if(hike.state.binocular&&(e.code==='Home'||e.code==='End')){
+    e.preventDefault();hike.setZoom(e.code==='End'?MAX_SCOPE:MIN_SCOPE);syncOptics(hike.state,performance.now());return;
+  }
   if(hike.state.binocular&&(e.code==='NumpadAdd'||e.code==='NumpadSubtract'||e.code==='Equal'||e.code==='Minus')){
     e.preventDefault();nudgeZoom(e.code==='NumpadAdd'||e.code==='Equal'?1:-1);return;
   }

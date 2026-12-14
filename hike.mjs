@@ -1,3 +1,4 @@
+import {MIN_SCOPE,MAX_SCOPE} from './optics.mjs?v=7';
 // Dolomiti — body-relative walking, attached eyes and an occlusion-aware orbit.
 // Metres, seconds, Y up. At yaw 0 the hiker looks north (-Z).
 const PI=Math.PI, TAU=PI*2, EYE=1.665, RADIUS=.238, WADE=.28;
@@ -206,7 +207,7 @@ export function createHike(THREE, camera, terrain, canvas) {
     return state.binocular;
   }
   function setZoom(magnification){
-    if(!dead)state.zoom=clamp(finite(magnification,state.zoom),4,10);
+    if(!dead)state.zoom=clamp(finite(magnification,state.zoom),MIN_SCOPE,MAX_SCOPE);
     return state.zoom;
   }
   function setMove(strafe=0,forward=0,run=false) {
@@ -602,7 +603,8 @@ export function createHike(THREE, camera, terrain, canvas) {
     if(state.binocular){
       e.preventDefault();
       const pixels=finite(e.deltaY)*(e.deltaMode===1?34:e.deltaMode===2?125:1);
-      setZoom(state.zoom-clamp(pixels*.01,-1.2,1.2));
+      const step=state.zoom>=10?2:1;
+      setZoom(state.zoom-step*clamp(pixels*.01,-1.2,1.2));
       return;
     }
     if(state.firstPerson)return;

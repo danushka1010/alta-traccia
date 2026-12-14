@@ -1,3 +1,5 @@
+export const MIN_SCOPE=4, MAX_SCOPE=20;
+
 // Terrain-only range estimate for the hiking binoculars. No object hit claims.
 export function estimateTerrainDistance(origin,direction,ground,maxDistance=10000){
   if(!origin||!direction||typeof ground!=='function')return null;

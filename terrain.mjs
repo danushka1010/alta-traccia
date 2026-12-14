@@ -51,7 +51,7 @@ export function decodeTerrain(buffer,region){
   const patch=new Int16Array(buffer,16+points*12,count*4);
   const heights=new Float32Array(buffer,patch.byteOffset+patch.byteLength,vertices);
   const data=new Uint8Array(buffer,heights.byteOffset+heights.byteLength,vertices*4);
-  const trail=Array.from({length:points},(_,i)=>({x:route[3*i],z:route[3*i+1],y:route[3*i+2]}));
+  const packedTrail=Array.from({length:points},(_,i)=>({x:route[3*i],z:route[3*i+1],y:route[3*i+2]}));
   const lookup=new Uint16Array(SIDE*SIDE);
   for(let p=0;p<count;p++){
     const i=(patch[4*p]+R)>>4,j=(patch[4*p+1]+R)>>4,w=patch[4*p+2]>>4;
@@ -66,9 +66,39 @@ export function decodeTerrain(buffer,region){
     return a+b<=1 ? heights[k]*(1-a-b)+heights[k+1]*a+heights[k+V]*b :
       heights[k+V+1]*(a+b-1)+heights[k+V]*(1-a)+heights[k+1]*(1-b);
   }
+  function swardFloor(x,z,reach){
+    // Distant seed heads should not hang in air when a low-quality tile's
+    // diagonal is simplified. Query a conservative floor over the reachable
+    // LODs; the terrain, collisions and nearby vegetation are not changed.
+    const y=height(x,z);
+    const a=clamp(x,-R,R-1e-6),b=clamp(z,-R,R-1e-6);
+    const p=lookup[((b+R)>>4)*SIDE+((a+R)>>4)],step=patch[p*4+3];
+    const v=Math.max(0,reach-83)/step;
+    const count=v<31?0:v<95?1:v<320?2:3;
+    if(!count)return y;
+    const u=clamp((a-patch[p*4])/step,0,16-1e-9),q=clamp((b-patch[p*4+1])/step,0,16-1e-9);
+    const cell=(q|0)*16+(u|0),base=p*P;
+    let floor=y;
+    for(let n=1;n<=count;n++){
+      const refs=swardTriangles(n)[cell];
+      for(let i=0;i<refs.length;i+=9){
+        const dx=u-refs[i+3],dz=q-refs[i+4];
+        const k=refs[i+5]*dx+refs[i+6]*dz,l=refs[i+7]*dx+refs[i+8]*dz,j=1-k-l;
+        if(k< -1e-7||l< -1e-7||j< -1e-7)continue;
+        floor=Math.min(floor,heights[base+refs[i]]*k+heights[base+refs[i+1]]*l+heights[base+refs[i+2]]*j);
+        break;
+      }
+    }
+    return floor;
+  }
   const waypoints=(region?.stations||stations).map(([x,z,name,short])=>({x,z,name,short,y:height(x,z)}));
   const start={...waypoints[0]};
-  const world={height,start,waypoints,trail,route:trail,credit,pathDistance:makeDistance(trail),
+  const approach=region?.id==='limides'&&region.approach?.length>1
+    ?region.approach.map(([x,z])=>({x,z,y:height(x,z)})):null;
+  const trail=approach||packedTrail;
+  const packedDistance=makeDistance(packedTrail),approachDistance=approach&&makeDistance(approach);
+  const pathDistance=approachDistance?(x,z)=>Math.min(approachDistance(x,z),packedDistance(x,z)):packedDistance;
+  const world={height,swardFloor,start,waypoints,trail,route:trail,credit,pathDistance,
     region,bounds:region?.bounds||{minX:-4096,maxX:4096,minZ:-4096,maxZ:4096},waterLevel:(x,z)=>inLake(x,z)?lakeY:null,isWater:inLake};
   Object.defineProperty(world,'meshData',{value:{count,patch,heights,data}});
   return world;
@@ -84,6 +114,7 @@ varying vec3 dolN;
 varying vec3 dolBed;
 uniform float dolUltra;
 uniform float dolWinter;
+uniform float dolOptics;
 uniform sampler2D dolNoise;
 uniform sampler2D dolMeadow;
 uniform sampler2D dolTurfN;
@@ -93,12 +124,32 @@ uniform sampler2D dolStone;
 uniform sampler2D dolStoneN;
 uniform sampler2D dolStrata;
 uniform sampler2D dolAlpine;
+#ifdef DOL_APPROACH
+uniform sampler2D dolApproachMask;
+uniform vec4 dolApproachRect;
+#endif
+`;
+const terrainLensFiltering=`
+  // Optical filtering uses the real footprint of a texel in this frame.
+  // Derivatives come from the world varying before any material branches;
+  // implicit gradients inside a cliff/grass branch can sparkle at grazing
+  // angles when neighbouring fragments take different branches.
+  vec4 dolOpticSample(sampler2D bitmap,vec2 uv,vec2 dx,vec2 dy){
+    float a=max(dot(dx,dx),dot(dy,dy));
+    float narrow=1.-clamp(abs(dx.x*dy.y-dx.y*dy.x)/max(a,1e-12),0.,1.);
+    float settle=1.065+.22*narrow;
+    return textureGrad(bitmap,uv,dx*settle,dy*settle);
+  }
+  #define DOL_PHOTO(map,uv,dx,dy) (dolOptics>1.10?dolOpticSample(map,uv,dx,dy):texture2D(map,uv))
 `;
 const terrainShade=`
   vec3 gN = normalize(dolN);
   vec3 gP = dolPos;
   float gDist = length(cameraPosition - gP);
-  float gNear = 1.0-smoothstep(38.0,140.0,gDist);
+  // Optical enlargement resolves the same texture at a greater distance.
+  // Do not sharpen mips artificially: recover detail only where pixels pick it up.
+  float gProjectedDist = gDist / clamp(dolOptics,1.,12.);
+  float gNear = 1.0-smoothstep(38.0,140.0,gProjectedDist);
   vec2 gGround = gP.xz;
   vec3 gBroad = texture2D(dolNoise,gGround*(1.0/32768.0)).rgb-.50;
   vec3 gFine = texture2D(dolNoise,gGround*(1.0/4608.0)).rgb-.50;
@@ -106,13 +157,21 @@ const terrainShade=`
   float gPatch = gBroad.r+.58*gFine.g+.33*gSeed.r;
   // The DEM's continuous tread mask falls off over 3 m on either side.
   // Drift the verge without shifting the walkable surface or its centre line.
-  float gWalk = dolBed.y + .139*gSeed.g + .054*gSeed.b;
+  float gTrailBase=dolBed.y;
+#ifdef DOL_APPROACH
+  vec2 treadUV=(gGround-dolApproachRect.xy)*dolApproachRect.zw;
+  if(all(greaterThan(treadUV,vec2(0.)))&&all(lessThan(treadUV,vec2(1.)))){
+    gTrailBase=max(gTrailBase,texture2D(dolApproachMask,treadUV).r);
+  }
+#endif
+  float gWalk = gTrailBase + .139*gSeed.g + .054*gSeed.b;
   float gTrail = smoothstep(.315,.636,gWalk);
   float gAlpine = smoothstep(2245.0,2520.0,gP.y+103.0*gPatch);
   float gCover = (1.0-smoothstep(2350.0,2540.0,gP.y+167.0*gPatch))
     * smoothstep(.686,.913,gN.y+.115*gPatch);
   float gBeach = smoothstep(.17,.82,dolBed.z + .22*gSeed.x + .116*gSeed.z);
-  float gOblique = length(fwidth(gGround));
+  vec3 gPX=dFdx(gP),gPY=dFdy(gP);
+  float gOblique = length(abs(gPX.xz)+abs(gPY.xz));
   float gMicro = 1.-smoothstep(.017,.20,gOblique);
   vec2 gM = mat2(.818,.575,-.575,.818)*gGround*1.17+gSeed.rg*.11;
   float gTurf = gCover*(1.0-gTrail)*(1.0-gBeach);
@@ -124,20 +183,39 @@ const terrainShade=`
   float gWall = (1.0-smoothstep(.455,.842,gN.y+.092*gFine.r))*(1.0-gTrail);
   vec3 gNorm = vec3(0.0);
   vec3 gCol = vec3(0.0);
-  vec3 gFacet = normalize(cross(dFdx(gP),dFdy(gP)));
+  vec3 gFacet = normalize(cross(gPX,gPY));
+  vec2 gAxis=vec2(.858,.514),gCrossAxis=vec2(-.514,.858);
+  float gBedY=gP.y+dot(gGround,vec2(.054,.030))+gBroad.g*7.1+gFine.r*2.2;
+  float gStrike=dot(gGround,gAxis)-.057*gBedY+gBroad.b*13.7+gFine.g*2.9;
+  vec2 gOutcrop=vec2(gStrike,gBedY);
+  vec2 gBendDX=vec2(gPX.z,gPX.y+dot(gPX.xz,vec2(.054,.030)));
+  vec2 gBendDY=vec2(gPY.z,gPY.y+dot(gPY.xz,vec2(.054,.030)));
+  vec2 gOutDX=vec2(dot(gPX.xz,gAxis)-.057*gBendDX.y,gBendDX.y);
+  vec2 gOutDY=vec2(dot(gPY.xz,gAxis)-.057*gBendDY.y,gBendDY.y);
+  vec3 gLensSpur=vec3(0.);
+  vec2 gLensFaultD=vec2(0.);
+  if(dolOptics>1.10){
+    vec2 scale=vec2(.000155,.000032);
+    gLensSpur=dolOpticSample(dolNoise,gOutcrop*scale,gOutDX*scale,gOutDY*scale).rgb-.5;
+    float fissure=gLensSpur.r+.34*gSeed.r+.11*gFine.b;
+    gLensFaultD=vec2(dFdx(fissure),dFdy(fissure));
+  }
   if(gWall<.999){
     // Vegetation broken by worn bare ground. The macro material rotates in
     // world space, independently of the 2–5 metre photographic detail.
     vec2 gUv = gGround + .12*gSeed.rg;
     vec2 gWalkUV = mat2(.896,.444,-.444,.896)*gUv*.294;
     vec2 gMeadowUV = gUv*.199;
-    vec3 gRock = texture2D(dolScree,gWalkUV).rgb;
-    vec3 gGrass = texture2D(dolMeadow,gMeadowUV).rgb;
+    mat2 gWalkRotation=mat2(.896,.444,-.444,.896)*.294;
+    vec2 gWalkDX=gWalkRotation*gPX.xz,gWalkDY=gWalkRotation*gPY.xz;
+    vec2 gMeadowDX=gPX.xz*.199,gMeadowDY=gPY.xz*.199;
+    vec3 gRock = DOL_PHOTO(dolScree,gWalkUV,gWalkDX,gWalkDY).rgb;
+    vec3 gGrass = DOL_PHOTO(dolMeadow,gMeadowUV,gMeadowDX,gMeadowDY).rgb;
     vec2 gWarp=gFine.zy*13.8+gBroad.xz*37.2;
     vec3 gMacroA = texture2D(dolAlpine,(mat2(.622,-.783,.783,.622)*gGround+gWarp)*.0153).rgb;
     vec3 gMacroB = texture2D(dolAlpine,(mat2(.946,.323,-.323,.946)*gGround-gWarp)*.00612).rgb;
     vec3 gMacro = mix(gMacroA,gMacroB,.46+.61*gFine.g);
-    float gDetail = 1.0-smoothstep(18.0,91.0,gDist);
+    float gDetail = 1.0-smoothstep(18.0,91.0,gProjectedDist);
     gGrass=mix(vec3(.562,.512,.401)*(1.+.14*gSeed.z+.09*gFine.x+.17*(gMacro.r-.48)),gGrass,.09+.91*gDetail);
     float gFleck = clamp(.74*gRock.g+.26*gRock.b,0.,1.)-.48;
     float gSalt = gMacro.r-.48;
@@ -148,6 +226,15 @@ const terrainShade=`
     vec3 gLeaf = mix(vec3(.67,.62,.325),vec3(.335,.568,.234),gGreener);
     vec3 gGrassCol = gGrass*gGrass*gLeaf;
     gGrassCol *= (1.0+1.04*gSalt+.36*gBroad.x+.19*gFine.r+.21*gSeed.g);
+    // Painted overlap beneath the distant geometric sward. Two rotated
+    // photographs resolved earlier in this fragment supply the irregular
+    // turf islands, without a repeating near texture or extra lookup.
+    float gFarTurf=smoothstep(94.,158.,gDist)*(1.-smoothstep(630.,797.,gDist))
+      *smoothstep(.12,.68,gTurf);
+    float gMoss=smoothstep(.33,.64,gMacroA.g+.27*gFine.g+.12*gSeed.b);
+    float gSedge=clamp((gMacroB.g-.45)*1.71-gMacroA.b*.19+.33*gSeed.g,-.61,.39);
+    vec3 gFescue=mix(vec3(.872,.888,.879),vec3(1.133,1.275,1.09),gMoss);
+    gGrassCol*=mix(vec3(1.),gFescue*(1.+.40*gSedge),gFarTurf);
     float gPale = smoothstep(.12,.31,gMacro.b-gMacro.r*.57);
     gTurf *= clamp(1.05 + .18*gSeed.x - .18*gPale + .14*gFleck,0.0,1.0);
     // Small colonies of dwarf pine at distance; rendered trees take over nearby.
@@ -157,7 +244,7 @@ const terrainShade=`
     // Powder rubbed into the centre, angular pale chips at the margins.
     // All stone, soil and moisture cues reuse the world-locked texture reads.
     float gPacked=0., gRim=0.;
-    if(dolBed.y>.015){
+    if(gTrailBase>.015){
       float gWear=gWalk+.24*gFleck+.17*(gGrass.g-.50);
       gPacked=smoothstep(.492,.83,gWear);
       gRim=smoothstep(.195,.43,gWear)*(1.-smoothstep(.47,.707,gWear));
@@ -184,9 +271,9 @@ const terrainShade=`
       gCol*=1.+gMicro*gCrumb*(.80-.49*gTurf);
     }
     if(gNear>.0){
-      vec2 gSandN = texture2D(dolScreeN,gWalkUV).rg*2.-1.;
+      vec2 gSandN = DOL_PHOTO(dolScreeN,gWalkUV,gWalkDX,gWalkDY).rg*2.-1.;
       gSandN = mat2(.896,-.444,.444,.896)*gSandN;
-      vec2 gGrassN = texture2D(dolTurfN,gMeadowUV).rg*2.-1.;
+      vec2 gGrassN = DOL_PHOTO(dolTurfN,gMeadowUV,gMeadowDX,gMeadowDY).rg*2.-1.;
       // Flatten the compacted limestone and retain relief along its sides.
       gSandN*=1.-.61*gPacked+.26*gRim;
       gNorm.xz = mix(gSandN,gGrassN,gTurf)*gNear*.71;
@@ -204,28 +291,27 @@ const terrainShade=`
     // strata and fracture field independent of the normal projection blend:
     // the same joint crosses a corner without stretching as the mesh changes.
     float gPlane=smoothstep(.245,.755,abs(gN.x)/(abs(gN.x)+abs(gN.z)+.001));
-    float gBedY=gP.y+dot(gGround,vec2(.054,.030))+gBroad.g*7.1+gFine.r*2.2;
-    vec2 gAxis=vec2(.858,.514),gCrossAxis=vec2(-.514,.858);
-    float gStrike=dot(gGround,gAxis)-.057*gBedY+gBroad.b*13.7+gFine.g*2.9;
     // Attenuate side-on projections rather than smearing a crack along a spur.
     float gUpright=smoothstep(.12,.57,abs(dot(gN.xz,gCrossAxis)));
     float gAcrossBed=smoothstep(.12,.46,abs(dot(gN.xz,gAxis)));
-    vec2 gOutcrop=vec2(gStrike,gBedY);
-    vec3 gSpur=texture2D(dolNoise,gOutcrop*vec2(.000155,.000032)).rgb-.5;
+    vec3 gSpur=dolOptics>1.10?gLensSpur:texture2D(dolNoise,gOutcrop*vec2(.000155,.000032)).rgb-.5;
     vec2 gBedding=vec2(dot(gGround,gCrossAxis),gBedY);
     float gBand=(texture2D(dolStrata,gBedding*vec2(.0068,.0083)+gBroad.gb*.11).g-.324)*gAcrossBed;
     // The long exposure is still visible across the valley. Fine white
     // inclusions and limestone relief resolve on approach or through optics.
-    float gSlab=(texture2D(dolStone,gOutcrop*vec2(.0058,.0027)+gSpur.gb*.084).g-.482)*gUpright;
+    float gSlab=(DOL_PHOTO(dolStone,gOutcrop*vec2(.0058,.0027)+gSpur.gb*.084,gOutDX*vec2(.0058,.0027),gOutDY*vec2(.0058,.0027)).g-.482)*gUpright;
     vec2 gX=vec2(gP.z+gFine.g*4.7+gBroad.b*17.,gBedY)*vec2(.037,.028);
     vec2 gZ=vec2(gP.x+gFine.b*4.7+gBroad.r*17.,gBedY)*vec2(.034,.026);
-    vec3 gFace=mix(texture2D(dolStone,gZ).rgb,texture2D(dolStone,gX).rgb,gPlane);
+    vec2 gZX=vec2(gPX.x,gBendDX.y)*vec2(.034,.026),gZY=vec2(gPY.x,gBendDY.y)*vec2(.034,.026);
+    vec2 gXX=gBendDX*vec2(.037,.028),gXY=gBendDY*vec2(.037,.028);
+    vec3 gFace=mix(DOL_PHOTO(dolStone,gZ,gZX,gZY).rgb,DOL_PHOTO(dolStone,gX,gXX,gXY).rgb,gPlane);
     float gHard=dot(gFace,vec3(.23,.56,.21))-.482;
     float gExpose=smoothstep(-.24,.26,gSpur.g+.42*gFine.b+.17*gBroad.x);
     // Vertical clefts split the shelves into uneven buttresses; break the
     // edges on the smaller joint network and filter out sub-pixel cracks.
     float gFault=gSpur.r+.34*gSpur.b+.11*gFine.g;
-    float gBlur=min(.21,.5*fwidth(gFault));
+    vec2 gFaultD=dolOptics>1.10?gLensFaultD:vec2(dFdx(gFault),dFdy(gFault));
+    float gBlur=min(.21,.5*(abs(gFaultD.x)+abs(gFaultD.y)));
     float gFissure=gFault+.107*gSlab+.046*gHard;
     float gCleft=(1.-smoothstep(.009,.076+gBlur,abs(gFissure)))
       *(.24+.76*gExpose)*(1.-smoothstep(.026,.17,gBlur))*gUpright;
@@ -237,25 +323,27 @@ const terrainShade=`
     gCliff+=vec3(.072,.024,-.024)*smoothstep(.12,.39,gBroad.x+.44*gFine.y+.28*gSlab);
     gCliff*=clamp(.926+1.35*gHard+1.07*gSlab+.81*gBand+.39*gSpur.g+
                   .11*gQuartz-.55*gCleft-.25*gShade,.16,1.94);
-    vec2 gFaceNX=texture2D(dolStoneN,gX).rg*2.-1.;
-    vec2 gFaceNZ=texture2D(dolStoneN,gZ).rg*2.-1.;
+    vec2 gFaceNX=DOL_PHOTO(dolStoneN,gX,gXX,gXY).rg*2.-1.;
+    vec2 gFaceNZ=DOL_PHOTO(dolStoneN,gZ,gZX,gZY).rg*2.-1.;
     vec3 gRidge=mix(vec3(gFaceNZ.x*sign(gN.z),gFaceNZ.y,0.),vec3(0.,gFaceNX.y,-gFaceNX.x*sign(gN.x)),gPlane);
     if(dolUltra>.5){
       vec2 gMx=mat2(.986,.169,-.169,.986)*gX*2.93+gFine.gb*.093;
       vec2 gMz=mat2(.972,-.235,.235,.972)*gZ*3.12-gFine.rg*.107;
-      float gCliffDetail=1.-smoothstep(.13,.68,.108*length(fwidth(gP)));
+      float gCliffDetail=1.-smoothstep(.13,.68,.108*length(abs(gPX)+abs(gPY)));
       if(gCliffDetail>.001){
-        vec3 gChip=mix(texture2D(dolStone,gMz).rgb,texture2D(dolStone,gMx).rgb,gPlane);
-        vec2 gChipN=mix(texture2D(dolStoneN,gMz).rg,texture2D(dolStoneN,gMx).rg,gPlane)*2.-1.;
+        mat2 gMouseX=mat2(.986,.169,-.169,.986)*2.93,gMouseZ=mat2(.972,-.235,.235,.972)*3.12;
+        vec3 gChip=mix(DOL_PHOTO(dolStone,gMz,gMouseZ*gZX,gMouseZ*gZY).rgb,
+          DOL_PHOTO(dolStone,gMx,gMouseX*gXX,gMouseX*gXY).rgb,gPlane);
+        vec2 gChipN=mix(DOL_PHOTO(dolStoneN,gMz,gMouseZ*gZX,gMouseZ*gZY).rg,
+          DOL_PHOTO(dolStoneN,gMx,gMouseX*gXX,gMouseX*gXY).rg,gPlane)*2.-1.;
         gCliff*=1.+gCliffDetail*(gChip.g-.482)*.52;
         gRidge+=vec3(gChipN.x*gN.z,gChipN.y,-gChipN.x*gN.x)*gCliffDetail*.37;
       }
     }
     // Opposite lips of a cleft turn in opposite directions in the sunlight.
     vec3 gAcross=vec3(gN.z,0.,-gN.x);
-    vec2 gDx=vec2(dot(dFdx(gP),gAcross),dot(dFdy(gP),gAcross));
-    vec2 gDf=vec2(dFdx(gFault),dFdy(gFault));
-    float gLip=clamp(72.*dot(gDf,gDx)/(.00001+dot(gDx,gDx)),-1.,1.);
+    vec2 gDx=vec2(dot(gPX,gAcross),dot(gPY,gAcross));
+    float gLip=clamp(72.*dot(gFaultD,gDx)/(.00001+dot(gDx,gDx)),-1.,1.);
     gRidge-=gAcross*(.58*gLip*gCleft*clamp(30.*gFissure,-1.,1.)+.43*gSpur.g+.26*gSlab);
     gRidge.y+=.165*(gShelf-.73*gShade);
     // Dislodge small pale chips into the scree without moving a path or
@@ -327,12 +415,46 @@ const terrainNormal=`
   normal = normalize(mat3(viewMatrix)*(gN+gDeflect));
 `;
 
-async function makeMaterial(T,winter,snowNoise){
+// Paint a narrow trail on the existing ground (including its winter response)
+// rather than overlay floating geometry or modify the Copernicus height pack.
+function paintApproach(T,points){
+  const cell=.47,margin=4.2;
+  let loX=Infinity,loZ=Infinity,hiX=-Infinity,hiZ=-Infinity;
+  for(const [x,z] of points){loX=Math.min(loX,x);hiX=Math.max(hiX,x);loZ=Math.min(loZ,z);hiZ=Math.max(hiZ,z);}
+  loX-=margin;loZ-=margin;hiX+=margin;hiZ+=margin;
+  const nx=Math.ceil((hiX-loX)/cell),nz=Math.ceil((hiZ-loZ)/cell),img=new Uint8Array(nx*nz),fringe=2.01;
+  let s=0;
+  for(let i=1;i<points.length;i++){
+    const [ax,az]=points[i-1],[bx,bz]=points[i],dx=bx-ax,dz=bz-az;
+    const dd=dx*dx+dz*dz,seg=Math.sqrt(dd);
+    if(dd<1e-8)continue;
+    const x0=clamp(Math.floor((Math.min(ax,bx)-loX-fringe)/cell),0,nx-1);
+    const x1=clamp(Math.ceil((Math.max(ax,bx)-loX+fringe)/cell),0,nx-1);
+    const z0=clamp(Math.floor((Math.min(az,bz)-loZ-fringe)/cell),0,nz-1);
+    const z1=clamp(Math.ceil((Math.max(az,bz)-loZ+fringe)/cell),0,nz-1);
+    for(let j=z0;j<=z1;j++)for(let k=x0;k<=x1;k++){
+      const dx0=loX+cell*(k+.5)-ax,dz0=loZ+cell*(j+.5)-az;
+      const q=clamp((dx0*dx+dz0*dz)/dd,0,1),u=s+seg*q;
+      const r=Math.hypot(dx0-q*dx,dz0-q*dz);
+      const inner=.678+.13*Math.sin(u*.097)+.088*Math.sin(.442*u);
+      const outer=1.51+.178*Math.sin(u*.07+.8)+.08*Math.sin(.53*u+.5);
+      const b=clamp((r-inner)/(outer-inner),0,1);
+      img[j*nx+k]=Math.max(img[j*nx+k],Math.round(255*(1-b*b*(3-2*b))));
+    }
+    s+=seg;
+  }
+  const map=new T.DataTexture(img,nx,nz,T.RedFormat);
+  map.name='Limides · compacted dolomite footpath';map.colorSpace=T.NoColorSpace;
+  map.magFilter=T.LinearFilter;map.minFilter=T.LinearMipmapLinearFilter;map.generateMipmaps=true;map.needsUpdate=true;
+  return {map,rect:new T.Vector4(loX,loZ,1/(nx*cell),1/(nz*cell))};
+}
+
+async function makeMaterial(T,winter,snowNoise,region){
   const m=new T.MeshLambertMaterial({color:0xc5baa5});
   if(typeof document==='undefined')return m;
   const names=['meadow','turf-n','scree','scree-n','dolostone','dolostone-n','strata','alpine'];
   const keys=['dolMeadow','dolTurfN','dolScree','dolScreeN','dolStone','dolStoneN','dolStrata','dolAlpine'];
-  const textures={dolUltra:{value:0}},loader=new T.TextureLoader();
+  const textures={dolUltra:{value:0},dolOptics:{value:1}},loader=new T.TextureLoader();
   const list=await Promise.all(names.map(async (name,i)=>{
     const url=new URL('./terrain-data-'+name+'.webp',import.meta.url);
     const tex=await loader.loadAsync(url.href);
@@ -353,15 +475,20 @@ async function makeMaterial(T,winter,snowNoise){
   grain.generateMipmaps=true;grain.needsUpdate=true;
   snowNoise.value=grain;
   textures.dolNoise=snowNoise; textures.dolWinter=winter;
+  const approach=region?.id==='limides'&&region.approach?.length>1?paintApproach(T,region.approach):null;
+  if(approach){
+    textures.dolApproachMask={value:approach.map};textures.dolApproachRect={value:approach.rect};
+  }
   m.onBeforeCompile=s=>{
     Object.assign(s.uniforms,textures);
     s.vertexShader='attribute vec3 bedrock; varying vec3 dolPos; varying vec3 dolN; varying vec3 dolBed;\n'+s.vertexShader
       .replace('#include <begin_vertex>','#include <begin_vertex>\n dolPos=position; dolN=normal; dolBed=bedrock;');
-    s.fragmentShader=terrainUniforms+s.fragmentShader
+    s.fragmentShader=(approach?'#define DOL_APPROACH 1\n':'')+terrainUniforms+terrainLensFiltering+s.fragmentShader
       .replace('#include <color_fragment>',terrainShade)
       .replace('#include <normal_fragment_maps>',terrainNormal);
   };
-  m.customProgramCacheKey=()=> 'dolomites-limestone-r8-winter';
+  m.customProgramCacheKey=()=> 'dolomites-limestone-r9-optics'+(approach?':limides-approach':'');
+  m.userData.optical=power=>{textures.dolOptics.value=power;};
   m.userData.ultra=(mode,cap)=>{
     textures.dolUltra.value=mode==='ultra'?1:0;
     for(let i=0;i<list.length;i++){
@@ -369,7 +496,7 @@ async function makeMaterial(T,winter,snowNoise){
       if(tex.anisotropy!==samples){tex.anisotropy=samples;tex.needsUpdate=true;}
     }
   };
-  m.addEventListener('dispose',()=>{for(const t of list)t.dispose();grain.dispose();});
+  m.addEventListener('dispose',()=>{for(const t of list)t.dispose();grain.dispose();approach?.map.dispose();});
   return m;
 }
 // All resolution levels retain the *entire* outer row of every tile. A fan
@@ -394,7 +521,24 @@ function topology(step){
   }
   return Uint16Array.from(t);
 }
-function adaptiveDetail(world,batches,patch,material){
+const swardTriangleCache=[];
+function swardTriangles(n){
+  if(swardTriangleCache[n])return swardTriangleCache[n];
+  const table=Array.from({length:256},()=>[]);
+  const ids=topology(1<<n);
+  for(let i=0;i<ids.length;i+=3){
+    const ia=ids[i],ib=ids[i+1],ic=ids[i+2];
+    const a=ia%V,b=ib%V,c=ic%V,d=ia/V|0,e=ib/V|0,f=ic/V|0;
+    const det=(a-c)*(e-f)-(b-c)*(d-f);
+    if(!det)continue;
+    for(let z=Math.min(d,e,f);z<Math.max(d,e,f);z++)
+    for(let x=Math.min(a,b,c);x<Math.max(a,b,c);x++){
+      table[z*16+x].push(ia,ib,ic,c,f,(e-f)/det,(c-b)/det,(f-d)/det,(a-c)/det);
+    }
+  }
+  return swardTriangleCache[n]=table;
+}
+function adaptiveDetail(T,world,batches,patch,material){
   const levels=[1,2,4,8].map(topology);
   let oldX=Infinity,oldZ=Infinity,low=false,ultra=false;
   const stats=world.stats={triangles:0};
@@ -417,7 +561,9 @@ function adaptiveDetail(world,batches,patch,material){
           :ultra?(visible<191?0:visible<551?1:visible<980?2:3):(visible<120?0:visible<395?1:visible<750?2:3);
         if(!world.region&&Math.abs(cx-38)<706 && Math.abs(cz-465)<295)q=Math.min(q,low?2:0);
         if(!world.region&&Math.abs(cx+2646)<119&&Math.abs(cz-3115)<185&&d<580)q=Math.min(q,d<220?0:1);
-        if(world.region&&Math.hypot(cx-world.start.x,cz-world.start.z)<115)q=Math.min(q,1);
+        const lakeView=world.region?.start;
+        if(lakeView&&Math.hypot(cx-lakeView.x,cz-lakeView.z)<115)q=Math.min(q,1);
+        if(opticActive)q=Math.min(q,opticLods[k]);
         if(lods[k-p]!==q){lods[k-p]=q;changed=true;}
       }
       if(changed){
@@ -436,10 +582,79 @@ function adaptiveDetail(world,batches,patch,material){
     }
     stats.triangles=rendered;
   }
+  // Optics retain the source DEM facets in a buffered wedge around the
+  // viewed ridge. Unlike changing global distance, a turn cannot rebuild
+  // unrelated triangles, and putting the scope away restores the same LOD.
+  const opticLods=new Uint8Array(world.meshData.count).fill(3);
+  let opticActive=false, optic, viewTier=0, viewFov=0, viewAspect=0;
+  world.updateOptics=(camera,power=1)=>{
+    if(!camera?.isPerspectiveCamera||!Number.isFinite(power)||power<=1.20){
+      if(opticActive){
+        opticActive=false;opticLods.fill(3);update(oldX,oldZ,true);
+        material.userData.optical?.(1);
+      }
+      return;
+    }
+    material.userData.optical?.(power);
+    if(!optic){
+      const {heights}=world.meshData;
+      const mirrorY=world.region?.height??1866;
+      const boxes=Array.from({length:opticLods.length},(_,k)=>{
+        let lo=Infinity,hi=-Infinity;
+        for(let n=k*P;n<(k+1)*P;n++){const y=heights[n];lo=Math.min(lo,y);hi=Math.max(hi,y);}
+        const [x,z,w]=patch.subarray(k*4,k*4+3);
+        const box=new T.Box3(new T.Vector3(x,lo,z),new T.Vector3(x+w,hi,z+w)).expandByScalar(4.1);
+        const mirror=box.clone(),plane=2*(mirrorY+.055);
+        mirror.min.y=plane-box.max.y;mirror.max.y=plane-box.min.y;
+        return {box,mirror};
+      });
+      optic={boxes,near:new T.Frustum(),hold:new T.Frustum(),proj:new T.Matrix4(),vp:new T.Matrix4(),
+        pos:new T.Vector3(),turn:new T.Quaternion(),mirrorY,
+        center:world.region?.center??{x:-2648,z:3118}};
+    }
+    const {boxes,near,hold,proj,vp,pos,turn,mirrorY,center}=optic;
+    const tier=power>=15.5?20:power>=10.5?14:power>=7?10:power>=4.5?6:4;
+    if(opticActive&&tier===viewTier&&Math.abs(camera.fov-viewFov)<.60&&Math.abs(camera.aspect-viewAspect)<.015&&
+       pos.distanceToSquared(camera.position)<3.6**2&&Math.abs(turn.dot(camera.quaternion))>.99990)return;
+    camera.updateMatrixWorld();
+    pos.copy(camera.position);turn.copy(camera.quaternion);
+    const x=pos.x,y=pos.y,z=pos.z;
+    const preserve=opticActive&&tier>=viewTier&&Number.isFinite(viewFov);
+    const reflected=!low&&y>mirrorY+.05&&Math.hypot(x-center.x,z-center.z)<1604;
+    function fill(frustum,pad){
+      proj.copy(camera.projectionMatrix);
+      const e=proj.elements;
+      e[0]=1/Math.tan(Math.min(1.54,Math.atan(1/e[0])+pad));
+      e[5]=1/Math.tan(Math.min(1.54,Math.atan(1/e[5])+pad));
+      frustum.setFromProjectionMatrix(vp.multiplyMatrices(proj,camera.matrixWorldInverse));
+    }
+    fill(near,.056);fill(hold,.103);
+    const threshold=low?101:ultra?240:176;
+    let dirty=false;
+    for(let k=0;k<boxes.length;k++){
+      const {box,mirror}=boxes[k];
+      let next=3;
+      if(near.intersectsBox(box)||(reflected&&near.intersectsBox(mirror))){
+        const edge=patch[k*4+2];
+        const mx=patch[k*4]+edge*.5,mz=patch[k*4+1]+edge*.5;
+        const h=Math.hypot(Math.max(0,Math.abs(x-mx)-edge*.5),Math.max(0,Math.abs(z-mz)-edge*.5),
+          Math.max(0,box.min.y-y,y-box.max.y));
+        const p=(h+42)/(patch[k*4+3]*tier);
+        next=p<threshold?0:p<threshold*2.45?1:p<threshold*5.6?2:3;
+      }
+      // Brief turns near the edge of the lens should not alternate between
+      // levels. The hold cone is larger than both the lens and update deadband.
+      if(preserve&&opticLods[k]<next&&
+         (hold.intersectsBox(box)||(reflected&&hold.intersectsBox(mirror))))next=opticLods[k];
+      if(opticLods[k]!==next){opticLods[k]=next;dirty=true;}
+    }
+    viewTier=tier;viewFov=camera.fov;viewAspect=camera.aspect;opticActive=true;
+    if(dirty)update(oldX,oldZ,true);
+  };
   world.setQuality=(q,cap=16)=>{
     const next=q==='low'||q==='lite', nextUltra=q==='ultra';
     if(next!==low||nextUltra!==ultra){
-      low=next;ultra=nextUltra;material.userData.ultra?.(ultra?'ultra':low?'low':'high',Math.max(1,Number(cap)||16));
+      low=next;ultra=nextUltra;viewFov=Infinity;material.userData.ultra?.(ultra?'ultra':low?'low':'high',Math.max(1,Number(cap)||16));
       update(oldX,oldZ,true);
     }
   };
@@ -485,13 +700,55 @@ function buildMesh(T,world,material){
     mesh.receiveShadow=true;mesh.matrixAutoUpdate=false;mesh.name='Alpine bedrock · '+key;
     group.add(mesh);p=end;
   }
-  adaptiveDetail(world,batches,patch,material);
+  adaptiveDetail(T,world,batches,patch,material);
   return group;
 }
+// Terrain batches are static and contain no vertex displacement. Clip
+// their boxes in addition to Three's sphere test: a long hillside can
+// have a sphere inside the view even when the entire ground is outside.
+function installPatchCulling(T,scene,group){
+  const patches=group.children.map(mesh=>{
+    mesh.geometry.computeBoundingBox();
+    const local=mesh.geometry.boundingBox.clone().expandByScalar(.25);
+    return {mesh,local,box:local.clone(),matrix:new T.Matrix4()};
+  });
+  const projection=new T.Matrix4(),frustum=new T.Frustum(),stack=[];
+  const before=scene.onBeforeRender,after=scene.onAfterRender;
+  let depth=0;
+  scene.onBeforeRender=function(renderer,context,camera,target){
+    before.call(this,renderer,context,camera,target);
+    const level=depth++,saved=stack[level]??(stack[level]=new Uint8Array(patches.length));
+    const source=stack[0];
+    const valid=!!camera&&!camera.isArrayCamera&&
+       projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).elements.every(Number.isFinite);
+    if(valid)frustum.setFromProjectionMatrix(projection,renderer.coordinateSystem,camera.reversedDepth);
+    for(let i=0;i<patches.length;i++){
+      const entry=patches[i],mesh=entry.mesh;
+      saved[i]=mesh.visible;
+      // A planar reflection re-enters scene.render() via its actual oblique
+      // camera. Use the original visibility rather than the main pass mask.
+      if(!source[i]){mesh.visible=false;continue;}
+      if(!valid||mesh.castShadow||!mesh.frustumCulled||mesh.children.length){mesh.visible=true;continue;}
+      if(!entry.matrix.equals(mesh.matrixWorld)){
+        entry.matrix.copy(mesh.matrixWorld);
+        entry.box.copy(entry.local).applyMatrix4(entry.matrix);
+      }
+      mesh.visible=frustum.intersectsBox(entry.box);
+    }
+  };
+  scene.onAfterRender=function(renderer,context,camera){
+    if(depth>0){
+      const saved=stack[--depth];
+      for(let i=0;i<patches.length;i++)patches[i].mesh.visible=!!saved[i];
+    }
+    after.call(this,renderer,context,camera);
+  };
+}
+
 export async function createTerrain(THREE,scene,region){
   const url=new URL('./terrain-data.bin',import.meta.url);
   const winter={value:0},snowNoise={value:null};
-  const material=THREE&&scene?makeMaterial(THREE,winter,snowNoise):null;
+  const material=THREE&&scene?makeMaterial(THREE,winter,snowNoise,region):null;
   let buffer;
   if(region?.files){
     const files=region.files.map(name=>new URL('./'+name,import.meta.url));
@@ -517,6 +774,6 @@ export async function createTerrain(THREE,scene,region){
   const world=decodeTerrain(buffer,region);
   world.winter=winter;world.snowNoise=snowNoise;
   world.setWinter=active=>{winter.value=active?1:0;};
-  if(THREE && scene){world.group=buildMesh(THREE,world,await material);scene.add(world.group);}
+  if(THREE && scene){world.group=buildMesh(THREE,world,await material);scene.add(world.group);installPatchCulling(THREE,scene,world.group);}
   return world;
 }

@@ -98,6 +98,7 @@ class Reflector extends Mesh {
 		const q = new Vector4();
 
 		const textureMatrix = new Matrix4();
+		const cropMatrix = new Matrix4();
 		const virtualCamera = this.camera;
 
 		const renderTarget = new WebGLRenderTarget( textureWidth, textureHeight, { samples: multisample, type: HalfFloatType } );
@@ -189,6 +190,26 @@ class Reflector extends Mesh {
 			projectionMatrix.elements[ 6 ] = clipPlane.y;
 			projectionMatrix.elements[ 10 ] = clipPlane.z + 1.0 - clipBias;
 			projectionMatrix.elements[ 14 ] = clipPlane.w;
+
+			// Match the lake scissor to a narrower culling frustum. textureMatrix
+			// uses the original full-size UVs. The offset viewport and clip
+			// transform cancel exactly in framebuffer pixels, including depth.
+			const region = renderTarget.scissor;
+			const W = renderTarget.width, H = renderTarget.height;
+			if ( renderTarget.scissorTest ) {
+				const x = region.x, y = region.y, w = region.z, h = region.w;
+				renderTarget.viewport.copy( region );
+				cropMatrix.set(
+					W / w, 0, 0, ( W - 2 * x - w ) / w,
+					0, H / h, 0, ( H - 2 * y - h ) / h,
+					0, 0, 1, 0,
+					0, 0, 0, 1
+				);
+				projectionMatrix.premultiply( cropMatrix );
+			} else {
+				renderTarget.viewport.set( 0, 0, W, H );
+			}
+			virtualCamera.projectionMatrixInverse.copy( projectionMatrix ).invert();
 
 			// Render
 			scope.visible = false;

@@ -5,7 +5,9 @@
 <meta name="theme-color" content="#111b1d"><meta name="description" content="Высокая тропа: пешая 3D-игра среди Доломитовых Альп.">
 <title>Высокая тропа · Доломиты</title><link rel="stylesheet" href="./alpine.css?v=6">
 <link rel="stylesheet" href="./creator.css?v=6">
-<script type="module" src="./main.mjs?v=6.1"></script>
+<link rel="preload" as="image" href="./forest-boughs.webp">
+<link rel="preload" as="image" href="./forest-profiles.webp">
+<script type="module" src="./main.mjs?v=7"></script>
 </head>
 <body>
 <div id="game" aria-label="Трёхмерная сцена Доломитов"></div>
@@ -28,7 +30,7 @@
     </div>
     <p id="load" class="load" role="status">Подготавливаю рельеф и материалы</p>
   </div>
-  <footer class="menu-foot"><span id="region-caption">01 / ТРЕ-ЧИМЕ-ДИ-ЛАВАРЕДО</span><span>V6.1 · СВОБОДНОЕ ИССЛЕДОВАНИЕ</span></footer>
+  <footer class="menu-foot"><span id="region-caption">01 / ТРЕ-ЧИМЕ-ДИ-ЛАВАРЕДО</span><span>V7 · СВОБОДНОЕ ИССЛЕДОВАНИЕ</span></footer>
 </div>
 <div id="hud" hidden>
   <div class="topline"><div class="where"><span class="mark"></span><div>ДОЛОМИТЫ<small id="place">Тре-Чиме-ди-Лаваредо</small></div></div>
@@ -53,7 +55,7 @@
   <div class="optic-readout">
     <span class="optic-caption">ПОЛЕВАЯ ОПТИКА</span>
     <div><strong id="optic-mag">6×</strong><span id="optic-range">—</span></div>
-    <small id="optic-hint">Колесо: 4–10× · F: убрать</small>
+    <small id="optic-hint">Колесо: 4–20× · F: убрать</small>
   </div>
   <div class="optic-actions" aria-label="Настройки бинокля">
     <button id="optic-minus" aria-label="Уменьшить кратность">−</button>
@@ -72,7 +74,7 @@
       <div class="map-key"><span><i></i> Ты здесь</span><span><i></i> Тропа</span><span>↑ Север вверху</span></div>
     </div>
     <div id="help-panel" hidden>
-      <dl class="controls"><div><dt>Идти</dt><dd>W A S D</dd></div><div><dt>Смотреть</dt><dd>Мышь или стрелки</dd></div><div><dt>Бежать / перешагнуть</dt><dd>Shift / пробел</dd></div><div><dt>Вид от 1-го / 3-го лица</dt><dd>C</dd></div><div><dt>Бинокль / кратность 4–10×</dt><dd>F / колесо мыши</dd></div><div><dt>Карта / сменить свет</dt><dd>M / L</dd></div><div><dt>Скрыть или вернуть интерфейс</dt><dd>P · Esc — вернуть</dd></div><div><dt>Панель администратора</dt><dd>Y</dd></div></dl>
+      <dl class="controls"><div><dt>Идти</dt><dd>W A S D</dd></div><div><dt>Смотреть</dt><dd>Мышь или стрелки</dd></div><div><dt>Бежать / перешагнуть</dt><dd>Shift / пробел</dd></div><div><dt>Вид от 1-го / 3-го лица</dt><dd>C</dd></div><div><dt>Бинокль / кратность 4–20×</dt><dd>F / колесо мыши</dd></div><div><dt>Карта / сменить свет</dt><dd>M / L</dd></div><div><dt>Скрыть или вернуть интерфейс</dt><dd>P · Esc — вернуть</dd></div><div><dt>Панель администратора</dt><dd>Y</dd></div></dl>
       <p>На телефоне двигайся джойстиком слева, а правой частью экрана поворачивай камеру. Кнопка «Бинокль» включает оптику, плюс и минус меняют кратность. От первого лица посмотри вниз, чтобы увидеть шаги.</p>
     </div>
     <div id="pause-panel" hidden>

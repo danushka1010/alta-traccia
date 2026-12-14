@@ -42,7 +42,7 @@ function meshBuilder(T, fabric, dye=null) {
   }
   // Section format: [height, half-width, half-depth, z center, x center, roundness]
   // Lower powers let footwear and bags take a soft rectangular cross section.
-  function loft(rows,colors,n=14,folds=0,sculpt=null) {
+  function loft(rows,colors,n=14,folds=0,sculpt=null,cap=3) {
     let previous=-1;
     const first=p.length/3;
     for(let j=0;j<rows.length;j++){
@@ -62,8 +62,8 @@ function meshBuilder(T, fabric, dye=null) {
       previous=start;
     }
     for(let i=1;i<n-1;i++){
-      f.push(first,first+i,first+i+1);
-      f.push(previous,previous+i+1,previous+i);
+      if(cap&1)f.push(first,first+i,first+i+1);
+      if(cap&2)f.push(previous,previous+i+1,previous+i);
     }
   }
   function oval(x,y,z,w,h,d,color,n=10,layers=6) {
@@ -379,18 +379,57 @@ function makeLeg(T,B,side,pelvis,style=0){
     anklePitch:0, roll:0, turn:0, terrainY:0, stance:false};
 }
 
+// Raglan opening, rolled edge and return lining. In front, the vest falls
+// into a soft V over the base layer; at the nape it rises with the shoulders.
+function neckline(style){
+  const [h,drop,w,d,topW,topD,frontRise,sideRise,backRise,shift]=[
+    [.561,.016,.110,.102,.086,.080,.035,.051,.059,.003],
+    [.564,.013,.116,.104,.091,.086,.031,.057,.062,.004],
+    [.553,.036,.115,.105,.086,.082,.021,.028,.040,.003],
+    [.563,.016,.111,.103,.088,.087,.044,.055,.064,.004]
+  ][style];
+  const angleInfo=a=>{
+    const x=Math.sin(a),z=-Math.cos(a),f=Math.max(0,-z),back=Math.max(0,z);
+    const asym=shift*(.58*Math.sin(a+.36)+.37*Math.sin(2*a-.56));
+    return {x,z,f,back,asym,bend:Math.pow(f,style===2?3.3:3.9)};
+  };
+  const dropAt=a=>{const q=angleInfo(a);return drop*q.bend-.004*q.back-q.asym;};
+  function point(a,row){
+    const q=angleInfo(a),{x,z,f,back,bend,asym}=q;
+    const rootY=h-dropAt(a),rootZ=.005;
+    if(row===0)return [x*w,rootY,rootZ+d*z];
+    const rise=sideRise+f*f*(frontRise-sideRise)+back*back*(backRise-sideRise);
+    const scallop=asym*.57+.0036*Math.sin(3*a+.7)*f+.0021*Math.sin(4*a+1.31);
+    const y=rootY+rise+scallop;
+    const rimZ=.003+.006*f*f-.002*back;
+    if(row<=5){
+      const t=[0,.23,.49,.75,.92,1][row];
+      const bunch=Math.sin(t*2.85)*(style===2?.0063:.0086)*(1-.63*bend);
+      const wave=Math.sin(4*a+.85+2*t)*(.0019+.0026*f)+.0019*Math.sin(a*7.0-.9);
+      const aW=mix(w,topW,t)+bunch+wave;
+      const aD=mix(d,topD,t)+.76*bunch+wave;
+      return [x*aW+.0024*t,mix(rootY,y,t),mix(rootZ,rimZ,t)+z*aD];
+    }
+    const t=[0,0,0,0,0,0,.112,.37,.73,1][row];
+    const linerW=mix(topW-.0041,.057,t),linerD=mix(topD-.0043,.056,t);
+    const below=style===2?.486:.493;
+    return [x*linerW+.0024*(1-t),mix(y-.0023,below+.012*back,t),mix(rimZ,.002,t)+z*linerD];
+  }
+  return {point,dropAt};
+}
 function makeShell(T,B,parent,style=0){
-  const b=B(),{loft,cord,box,sew,tapedZip,zipper}=b;
+  const b=B(),{loft,cord,box,sew,tapedZip,zipper}=b, neck=neckline(style);
   let rows=[[-.029,.184,.134,.004,0,.68],[-.018,.198,.142,.003,0,.69],[-.011,.199,.144,0,0,.69],
     [.010,.197,.144,0,0,.71],[.048,.191,.139,0,0,.8],[.073,.189,.138,.002],[.085,.17,.12],
     [.125,.164,.117],[.167,.18,.129],[.189,.174,.122],[.243,.17,.123],
     [.29,.18,.125],[.34,.19,.131,-.004],[.392,.196,.133,-.003],
     [.425,.20,.134,-.004],[.477,.203,.129,-.002],[.505,.205,.125],
-    [.531,.193,.121,.002],[.547,.166,.106,.003],[.562,.132,.096,.01],
-    [.578,.102,.091,.01],[.584,.092,.081,.008]];
+    [.527,.193,.121,.002],[.539,.169,.115,.004],[.552,.137,.11,.005],
+    [.562,.111,.103,.005]];
   const padded=style===1||style===2;
   if(padded)rows=quilt(rows,.014,.521,style===1?8:5,style===1?.012:.008);
-  loft(rows,C.shell,26,padded?.012:.031,(p,i,j,a,x,z)=>{
+  loft(rows,C.shell,32,padded?.012:.031,(p,i,j,a,x,z)=>{
+    const y=p[1];
     if(padded){
       // Sew the baffles into the flat zipper placket; lofted insulation can't
       // protrude through the zipper or make the teeth appear in segments.
@@ -409,29 +448,52 @@ function makeShell(T,B,parent,style=0){
     const front=Math.max(0,-z);
     p[2]-=.009*chest*front*Math.sin(a*2.68)**2;
     p[1]+=.004*Math.sin(a*3.1+2*j)+.005*x*chest;
-    if(j>=16&&j<21)p[0]*=1.035;
-
-  });
+    if(j>=16&&j<20)p[0]*=1.029;
+    p[1]-=neck.dropAt(a)*smooth((y-.478)/.084);
+    if(y===.562)[p[0],p[1],p[2]]=neck.point(a,0);
+  },1);
+  // The collar has an actual hole and rolled, sewn lining, rather than two
+  // filled tubes. The end of the lining hides far below the visible neck.
+  const collarRow=Array.from({length:10},(_,j)=>[j,1,1]);
+  const inner=style===2?0x213937:C.seam,outer=style===2?C.shoulder:C.shell;
+  loft(collarRow,[C.shell,outer,outer,outer,C.shoulder,outer,inner,inner,inner,inner],32,0,
+    (p,i,j,a)=>{
+      [p[0],p[1],p[2]]=neck.point(a,j);
+      p[4]=(j<6?.946: .83)*(1+.026*Math.sin(a*5+.57)*(j>0?1:0));
+    },2);
+  const piping=[];
+  for(let j=0;j<=38;j++){
+    const a=TAU*j/38,[x,y,z]=neck.point(a,4);
+    piping.push([x+.00055*Math.sin(a),y-.0012,z-.00055*Math.cos(a)]);
+  }
+  cord(piping,.00112,C.seam,5);
+  sew(piping.map(([x,y,z])=>[x,y+.0014,z]),style===2?0xb46e55:0xaf563d,.013,.00058,.72);
+  const throat=neck.point(0,0),lip=neck.point(0,4);
+  const pin=style===2?[0,.508,-.128]:[lip[0],lip[1]-.006,lip[2]-.0029];
+  const shut=style===2?[]:[[throat[0],throat[1],throat[2]-.0023],pin];
+  const upZip=style===2?[...pin]:[0,mix(.51,throat[1],.57),mix(-.134,throat[2]-.003,.57)];
   // Main waterproof zip and twin pocket zips.
   if(style===3){
     // Pullover storm guard, zipped chest and a real double-wall map pocket.
-    tapedZip([[0,.358,-.15],[0,.50,-.14],[0,.551,-.12],[0,.619,-.116]],.94);
+    tapedZip([[0,.358,-.15],[0,.50,-.14],upZip,...shut],.94);
     box(0,.216,-.121,.247,.141,.044,C.shoulder,.45);
     box(0,.272,-.145,.244,.048,.013,C.seam);
     cord([[-.109,.25,-.153],[.109,.25,-.153]],.0025,C.trim);
     for(const s of [-1,1])box(s*.102,.265,-.155,.013,.013,.004,C.buckle);
   }else tapedZip([[0,-.018,-.145],[0,.038,-.143],[0,.083,-.131],[0,.126,-.125],
     [0,.168,-.133],[0,.23,-.132],[0,.29,-.133],[0,.34,-.141],[0,.429,-.143],
-    [0,.512,-.134],[0,.544,-.123],[0,.595,-.117],[0,.619,-.116]]);
-  zipper(0,.583,-.124);
+    [0,style===2?.496:.512,-.135],upZip,...shut]);
+  zipper(pin[0],pin[1]-.009,pin[2]-.004,style===2?.85:.92);
   for(const s of [-1,1]){
     cord([[s*.142,.12,-.063],[s*.126,.18,-.091],[s*.111,.238,-.101],
       [s*.096,.293,-.111]],.005,C.seam);
     zipper(s*.097,.283,-.113,.72);
     sew([[s*.148,.123,-.068],[s*.132,.18,-.096],[s*.116,.238,-.106],
       [s*.099,.293,-.117]],0xb46e55,.010,.00092);
-    const cover=[[s*.054,.558,-.083],[s*.099,.533,-.095],[s*.135,.510,-.096],
-      [s*.166,.483,-.08],[s*.186,.474,-.057],[s*.2,.465,-.024]];
+    const point=neck.point(s*.80,0);
+    const sag=style===2?.014:.006;
+    const cover=[[point[0],point[1]-.006,point[2]-.0004],[s*.105,.528-sag,-.086],
+      [s*.139,.503-sag,-.091],[s*.166,.480,-.079],[s*.185,.473,-.061],[s*.198,.464,-.027]];
     cord(cover,.00147,C.seam,5);
     sew(cover.map(([x,y,z])=>[x,y+.0026,z-.0014]),0xaf563d,.012,.00070);
     cord([[s*.184,.347,-.041],[s*.18,.417,-.042],[s*.182,.467,-.049],
@@ -450,13 +512,11 @@ function makeShell(T,B,parent,style=0){
   zipper(-.073,.423,-.136,.66);
   // A discreet stitched ridgeline sign on the shell.
   cord([[.041,.407,-.14],[.051,.42,-.14],[.056,.414,-.14],[.062,.422,-.14],[.075,.405,-.14]],.0018,C.ivory,5);
-  loft([[.514,.146,.109,.01],[.532,.164,.119,.026],[.566,.158,.116,.035],
-    [.579,.139,.123,.033],[.603,.11,.096,.031],[.612,.087,.082,.019]],C.shoulder,18,.058);
-  loft([[.543,.107,.114],[.572,.111,.114],[.589,.108,.114],[.603,.109,.113],
-        [.618,.107,.113],[.623,.105,.111]],C.shell,20,.012);
-  if(style===3)for(const s of [-1,1]){
-    cord([[s*.044,.582,-.103],[s*.053,.548,-.117],[s*.053,.501,-.143],[s*.059,.477,-.143]],.0026,C.trim);
-    box(s*.059,.478,-.143,.009,.013,.008,C.buckle);
+  if(style===3)for(const side of [-1,1]){
+    const [x,y,z]=neck.point(side*.64,3);
+    cord([[x,y,z-.002],[x+side*.009,y-.034,z-.013],[x+side*.009,.508,-.142],
+      [x+side*.015,.478,-.147]],.00245,C.trim);
+    box(x+side*.015,.478,-.147,.008,.011,.006,C.buckle);
   }
   return b.finish('Weatherproof shell',parent);
 }
@@ -653,7 +713,7 @@ function makeHead(T,B,parent){
   pores.minFilter=T.LinearMipmapLinearFilter;pores.magFilter=T.LinearFilter;pores.needsUpdate=true;
   const gaze={value:new T.Vector2()},pupilColor={value:new T.Color()},lipColor={value:new T.Vector3()},faceWidth={value:1};
   const material=new T.MeshStandardMaterial({vertexColors:true,map:pores,roughness:.64,metalness:0});
-  material.customProgramCacheKey=()=> 'alpine-portrait-pbr2';
+  material.customProgramCacheKey=()=> 'alpine-portrait-pbr3-cervical';
   material.onBeforeCompile=s=>{
     s.uniforms.uEyeAim=gaze;s.uniforms.uIris=pupilColor;s.uniforms.uLip=lipColor;s.uniforms.uFaceWidth=faceWidth;
     s.vertexShader=s.vertexShader.replace('#include <common>',`#include <common>
@@ -733,7 +793,40 @@ function makeHead(T,B,parent){
   const limits={width:100,jaw:100,nose:100,eyes:100,skin:4,eyeColor:3,hairColor:4,hair:3,beard:2};
   const skinSurf=[.65,.69,0,0],lipsSurf=[.59,.36,0,0],wetSurf=[.44,.145,0,0],
     globeSurf=[.238,0,0,1],hairSurf=[.738,.51,1,0],cutSurf=[.65,.23,0,0];
-  let applied,blinks=[],lastBlink=0;
+  let applied,blinks=[],lastBlink=0,neckRest=null;
+  const lastNeck=new T.Quaternion(0,0,0,0);
+  function bendNeck(g){
+    const q=pivot.quaternion;
+    if(!neckRest||1-Math.abs(q.dot(lastNeck))<2e-8)return false;
+    lastNeck.copy(q);
+    const {weights,positions,n,count}=neckRest;
+    const p=g.attributes.position,normal=g.attributes.normal,a=p.array,b=normal.array;
+    // The root follows the chest, not the skull. Quaternion interpolation
+    // gives the exposed neck soft twist without collapsing the throat width.
+    let j=0;
+    for(let i=0;i<count;i++,j+=3){
+      const s=1-weights[i];
+      const k=1+s*(q.w-1);
+      const inv=1/Math.sqrt(s*s*(q.x*q.x+q.y*q.y+q.z*q.z)+k*k);
+      const x=-q.x*s*inv,y=-q.y*s*inv,z=-q.z*s*inv,w=k*inv;
+      const rx=positions[j],ry=positions[j+1],rz=positions[j+2];
+      const ax=2*(y*rz-z*ry),ay=2*(z*rx-x*rz),az=2*(x*ry-y*rx);
+      a[j]=rx+w*ax+y*az-z*ay;a[j+1]=ry+w*ay+z*ax-x*az;a[j+2]=rz+w*az+x*ay-y*ax;
+    }
+    // Recover surface gradients only on the animated rings. The first
+    // unbent head row participates so there is no hard lighting seam.
+    for(let i=0,k=0;i<count;i++,k+=3){
+      const m=i%n,lo=3*(m>0?i-1:i+n-1),hi=3*(m<n-1?i+1:i-n+1);
+      const dn=3*(i>=n?i-n:i),up=3*(i+n);
+      const ux=a[hi]-a[lo],uy=a[hi+1]-a[lo+1],uz=a[hi+2]-a[lo+2];
+      const vx=a[up]-a[dn],vy=a[up+1]-a[dn+1],vz=a[up+2]-a[dn+2];
+      const x=vy*uz-vz*uy,y=vz*ux-vx*uz,z=vx*uy-vy*ux;
+      const l=1/Math.max(1e-12,Math.sqrt(x*x+y*y+z*z));
+      b[k]=x*l;b[k+1]=y*l;b[k+2]=z*l;
+    }
+    p.addUpdateRange(0,count*3);normal.addUpdateRange(0,count*3);normal.needsUpdate=true;
+    return true;
+  }
   function animate(t,dt,yaw,pitch){
     const a=1-Math.exp(-16*dt);
     gaze.value.x+= (clamp(-yaw*5.1+Math.sin(t*.91)*.26,-3.3,3.3)-gaze.value.x)*a;
@@ -741,10 +834,11 @@ function makeHead(T,B,parent){
     const k=Math.floor(t/4.6), onset=2.13+1.67*(.5+.5*Math.sin(k*3.07+1.7));
     const p=(t-k*4.6-onset)/.158;
     const v=p<0||p>1?0:(p<.39?smooth(p/.39):smooth((1-p)/.61));
-    if(Math.abs(v-lastBlink)<.0005)return;
+    // Both face motions submit small dirty ranges to the same buffer.
+    const geometry=face.geometry,pos=geometry.attributes.position;
+    const bent=bendNeck(geometry);
+    if(Math.abs(v-lastBlink)<.0005){if(bent)pos.needsUpdate=true;return;}
     lastBlink=v;
-    const pos=face.geometry.attributes.position;
-    pos.clearUpdateRanges();
     for(const record of blinks){
       let o=record.base*3;
       for(let i=0;i<record.ys.length;i++,o+=3){
@@ -880,11 +974,90 @@ function makeHead(T,B,parent){
       return c;
     }
     const headY=[50,52,54,56,59,62,65,68,71,74,77,80,83,86,88,90,92,94,96,98,100,102,104,106,108,110,112,114,116,118,120,122,124,126,128,131,134,137,140,143,146,149,152,155,158,161,164,167,170,173,176,179,182,186,191,196,202,209,216,224,231,238,244,249,254,259,263,266,269,271,272,273];
-    const rows=headY.map(at);
-    grid(96,rows.length-1,(u,v,i,j)=>{
-      const a=(u-.5)*TAU,r=a*(.49+.51*(a/PI)**2),row=rows[j],y=headY[j];
-      const x=sin(r)*row[0],X=abs(x),isFront=cos(r)>=0;
-      const z=isFront?front(x,y,row):(row[1]+row[2])*.5-(row[2]-row[1])*.5*cos(r);
+    // The same vertex rings travel from the clavicles and trapezius to the
+    // chin, angle of the mandible, mastoids and occiput. They are stitched
+    // into the skull, not drawn as a second intersecting skin tube.
+    const ringSize=96,neckRows=16,neckRings=neckRows+2;
+    const weights=new Float32Array(neckRings*ringSize);
+    const headSample=(r,y)=>{
+      const row=at(y),x=sin(r)*row[0],c=cos(r);
+      const z=c>=0?front(x,y,row):(row[1]+row[2])*.5-(row[2]-row[1])*.5*c;
+      return [x,y,z];
+    };
+    const section=Array.from({length:ringSize},(_,i)=>{
+      const a=(i/ringSize-.5)*TAU,r=a*(.49+.51*(a/PI)**2),A=abs(r),ca=cos(r),sa=sin(r);
+      const back=ss(1.79,3.13,A),side=ss(.48,1.38,A)*(1-.78*back);
+      const jawY=59.5+13.9*ss(.25,1.12,A)+24.5*ss(.97,1.74,A)+29.8*back;
+      const [jx,,jz]=headSample(r,jawY);
+      const [dx,,dz]=headSample(r,jawY+3.2);
+      const base=[
+        // y, half-width, front depth, rear depth, depth centre
+        [-88,68,58,70,8],[-57,65,54,69,8],[-37,61,49,64,7],
+        [-19,56,45,60,7],[-3,50,42,57,8],[12,46.7,40,55.8,9.8],
+        [27+5.7*back,44.3,37.8,53.4,11.8],[39+14.5*back,43.5,35.4,51.5,12.4],
+        [47+25.3*back+7.0*side,44.9,35.5,49.1,11.4]
+      ].map(([y,w,f,b,oz])=>{
+        const tendonAngle=.45+1.15*ss(-19,113,y);
+        const sc=bell(A-tendonAngle,y-36,.16,39.);
+        const hollow=bell(A-tendonAngle-.23,y-36,.18,35.);
+        const trap=5.6*bell(A-1.96,y+20,.56,35.);
+        const styloid=.41*ss(46,96,y)*ss(.8,1.82,A);
+        const adam=2.5*bell(A,y-43,.31,13.5);
+        const soft=2.55*sc-1.95*hollow+trap+styloid;
+        const girth=1.0+.03*jaw;
+        return [(sa*(w+soft)*girth)/mix(xScale,1,ss(38,95,y)),y,
+           oz-ca*((ca>=0?f:b)+soft+adam)-1.23*bell(A-.2,y,.52,22.)];
+      });
+      // Three distance-preserving contour handles join the sternocleidomastoid
+      // to the jaw. The last tangent matches the real head surface gradient.
+      const top=base.at(-1),low=base.at(-2);
+      const join=[jx,jawY,jz];
+      const extended=[jx+(dx-jx)*.37,jawY+1.18,jz+(dz-jz)*.37];
+      const points=[...base];
+      for(const q of [.35,.72]){
+        const t=q,dy=join[1]-top[1];
+        const k=t*t*(3-2*t);
+        const y=mix(top[1],join[1],t);
+        const curve=(i)=>mix(top[i],join[i],k)+dy*t*(1-t)*
+          ((1-t)*.68*(top[i]-low[i])/(top[1]-low[1])-t*(extended[i]-join[i])/(extended[1]-join[1]));
+        points.push([curve(0),y,curve(2)]);
+      }
+      points.push(join);
+      // Extra rows resolve the underside of the jaw without changing the
+      // already detailed eyelids, cheekbones, eyebrow or lip vertex bands.
+      const levels=[0,1,2,3,4,5,6,7,7.43,8,8.43,9,9.43,10,10.38,10.7];
+      function part(k){
+        const lo=Math.floor(k),t=k-lo;
+        if(t===0)return points[lo];
+        const a=points[Math.max(0,lo-1)],b=points[lo],c=points[lo+1],d=points[lo+2]??extended;
+        const y=mix(b[1],c[1],t),len=c[1]-b[1],s=t*t*(3-2*t);
+        const pull=j=>mix(b[j],c[j],s)+len*t*(1-t)*((1-t)*(c[j]-a[j])/(c[1]-a[1])-t*(d[j]-b[j])/(d[1]-b[1]));
+        return [pull(0),y,pull(2)];
+      }
+      return {r,ca,jawY,neck:levels.map(part)};
+    });
+    grid(ringSize,neckRows+headY.length-1,(u,v,i,j)=>{
+      const {r,ca,jawY,neck}=section[i];
+      if(j<neckRows){
+        const [x,y,z]=neck[j],A=abs(r);
+        const tendon=.13*bell(A-(.45+1.15*ss(-19,113,y)),y-36,.20,39.);
+        const jugular=.16*bell(A,y-23,.38,43.);
+        const high=ss(23,jawY,y);
+        // Collarbones receive slightly cooler bounce; the chin casts a
+        // gradual shadow on the upper throat, not a black floating rim.
+        const under=ss(.10,.91,ca)*high;
+        let c=blend(skin,cool,.15+.35*under+.12*ss(0.,-41.,y));
+        if(f.beard)c=blend(c,hairRoot,ss(jawY-15,jawY,y)*ss(-.14,.46,ca)*(f.beard===1?.25:.87));
+        const shade=.81+.15*ss(-52,20,y)-.19*under+.25*tendon-.21*jugular;
+        weights[j*ringSize+i]=ss(-24,jawY-2.5,y);
+        vertex(x,y,z,c,shade,skinSurf);
+        return;
+      }
+      const k=j-neckRows,j0=headY[k];
+      const t=(j0-50)/97;
+      const y=j0<147?mix(jawY,147,Math.pow(t,1.12)):j0;
+      const [x,,z]=headSample(r,y),X=abs(x),isFront=ca>=0;
+      if(j<neckRings)weights[j*ringSize+i]=1;
       const grain=sin(i*i*.167+j*j*1.425+i*j*4.142);
       let color=isFront?skinAt(x,y,z):blend(skin,cool,.29*bell(x,y-111,42,30));
       let light=.988+.011*grain+.019*sin(x*.076+y*.21)*sin(y*.125+z*.18);
@@ -897,17 +1070,9 @@ function makeHead(T,B,parent){
           color=blend(color,tint(hairRoot,.74+.20*grain),stubble*(.967+.033*grain));
         }
       }
-      light*=.725+.275*ss(50,87,y);
+      light*=1.-.30*(1.-ss(jawY,Math.max(jawY+10,86),y))*ss(.0,.85,ca);
       const shine=.19*bell(X,y-122,13.3,13)+.085*bell(X-4,y-190,28,31);
       vertex(x,y,z,color,light,[.65-shine+stubble*.072,.71+stubble*.14,stubble,0]);
-    },true);
-    // Neck includes the unequal shallow hollows below the mastoids and a
-    // gentle ridge over the throat; this is never shown inside the FPS camera.
-    grid(36,9,(u,v)=>{
-      const r=u*TAU,c=cos(r),x=sin(r)*(55+6*v),y=-17+144*v;
-      const tendon=.95*bell(x-(13+21*v),y-10,3.8,44)+1.35*bell(x+(15+19*v),y-10,4.8,46);
-      const z=10-c*(52+7*v)-tendon*(1-ss(.88,1,v));
-      vertex(x,y,z,blend(cool,skin,.42+.31*v),.54+.245*v);
     },true);
     for(const s of [-1,1]){
       const earLift=s>0?.65:-.68,earY=139.9+earLift;
@@ -1064,6 +1229,10 @@ function makeHead(T,B,parent){
     geometry.setIndex(new T.BufferAttribute(idx.subarray(0,ic),1));
     geometry.computeVertexNormals();geometry.computeBoundingSphere();
     face.geometry.dispose();face.geometry=geometry;applied=f;blinks=moving;lastBlink=0;
+    // Only the lower neck and the first contact row are animated.
+    neckRest={count:neckRings*ringSize,n:ringSize,weights,positions:pos.slice(0,3*neckRings*ringSize)};
+    lastNeck.set(0,0,0,0);
+    if(bendNeck(geometry))geometry.attributes.position.needsUpdate=true;
     return {...f};
   }
   pivot.setFace=setFace;pivot.animateFace=animate;setFace();return pivot;
