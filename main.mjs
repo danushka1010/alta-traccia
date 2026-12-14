@@ -9,7 +9,7 @@ import {createMap} from './map.mjs?v=6';
 import {createLake} from './lake.mjs?v=6';
 import {createTracks} from './tracks.mjs?v=5';
 import {limides} from './limides.mjs?v=6';
-import {createCharacterEditor,loadLook,applyLook} from './creator.mjs?v=6';
+import {createCharacterEditor,loadLook,applyLook} from './creator.mjs?v=6.1';
 import {estimateTerrainDistance,binocularFrame} from './optics.mjs?v=5';
 
 const el=id=>document.getElementById(id);

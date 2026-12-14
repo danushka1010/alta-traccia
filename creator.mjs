@@ -162,7 +162,7 @@ export function createCharacterEditor(root,{THREE:T,createAvatar,onSave,onClosed
   });
   slot.addEventListener('pointermove',e=>{
     if(drag?.id!==e.pointerId)return;
-    turn((drag.last-e.clientX)*.013);drag.last=e.clientX;
+    turn((e.clientX-drag.last)*.013);drag.last=e.clientX;
   });
   for(const k of ['pointerup','pointercancel','lostpointercapture'])slot.addEventListener(k,e=>{
     if(drag?.id===e.pointerId)drag=null;slot.classList.remove('dragging');
