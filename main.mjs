@@ -1,13 +1,13 @@
 import * as THREE from './three.module.min.js';
-import {createTerrain} from './terrain.mjs?v=7';
-import {createEcology} from './ecology.mjs?v=7';
-import {createAvatar} from './avatar.mjs?v=7';
+import {createTerrain} from './terrain.mjs?v=8';
+import {createEcology} from './ecology.mjs?v=8';
+import {createAvatar} from './avatar.mjs?v=8';
 import {createHike} from './hike.mjs?v=7';
 import {createSky} from './sky.mjs?v=6';
 import {createRoute,createAmbience} from './route.mjs?v=7';
 import {createMap} from './map.mjs?v=6';
 import {createLake} from './lake.mjs?v=7';
-import {createTracks} from './tracks.mjs?v=5';
+import {createTracks} from './tracks.mjs?v=8';
 import {limides} from './limides.mjs?v=7';
 import {createLimidesSigns} from './limides-signs.mjs?v=7';
 import {createCharacterEditor,loadLook,applyLook} from './creator.mjs?v=7';
@@ -95,7 +95,7 @@ function toggleBinocular(v){
   if(!entered||modal||!hike?.setBinocular)return;
   const on=v??!hike.state.binocular;
   hike.setBinocular(on);forceHud=true;
-  if(on){show('toast',false);set('optic-hint',touch?'− / +: 4–20×':'Колесо: 4–20× · F: убрать');}
+  if(on){show('toast',false);set('optic-hint',touch?'− / +: 4–20×':'Колесо: 4–20× · G: убрать');}
   syncOptics(hike.state,performance.now());
 }
 function nudgeZoom(delta){
@@ -141,7 +141,11 @@ async function boot(){
   if(terrain.credit)el('credits-text').textContent='Авторская реконструкция, не для навигации. '+terrain.credit;
   if(sky.bindHaze){for(const g of [terrain.group,ecology.group,route.group]) if(g)sky.bindHaze(g);}
   tracks=createTracks(THREE,scene,terrain);
-  hikerPose.onFootContact=(...a)=>{if(!hike.state.flying&&!hike.state.landingFlight)tracks.place(...a);};
+  hikerPose.onFootContact=(...a)=>{
+    const s=hike.state;
+    if(!s.flying&&!s.landingFlight&&Math.abs(s.y-terrain.height(s.x,s.z))<.075)return tracks.place(...a);
+    return 0;
+  };
   fillDestinations();setSeason(winter,false);setMood(true);configureMenuCamera();
   const idlePoint=region&&lake?lake.start:terrain.start;
   terrain.update?.(idlePoint.x,idlePoint.z);
@@ -150,7 +154,7 @@ async function boot(){
   applyQuality(false);
   document.addEventListener('pointerlockerror',()=>{if(entered&&!touch)notify('Если мышь не захватилась, зажми кнопку и тяни кадр или используй стрелки.');});
   renderer.render(scene,camera);
-  el('play').disabled=el('help').disabled=el('customize').disabled=false;el('directlake').disabled=!lake;set('play',region?'Выйти к озеру пешком':'Выйти на тропу');set('load','WASD · C — камера · F — бинокль · Y — админ-панель');
+  el('play').disabled=el('help').disabled=el('customize').disabled=false;el('directlake').disabled=!lake;set('play',region?'Выйти к озеру пешком':'Выйти на тропу');set('load','WASD · C — камера · F — полёт · G — бинокль · Y — панель');
   requestAnimationFrame(tick);
 }
 function configureMenuCamera(){
@@ -431,7 +435,8 @@ document.addEventListener('keydown',e=>{
   if(e.code==='KeyY'){e.preventDefault();modal==='admin'?closePanel(true):openPanel('admin');return;}
   if(e.code==='KeyM'){e.preventDefault();modal==='map'?closePanel(false):openPanel('map');return;}
   if(modal)return;
-  if(e.code==='KeyF'){e.preventDefault();toggleBinocular();return;}
+  if(e.code==='KeyF'){e.preventDefault();toggleFlight();return;}
+  if(e.code==='KeyG'){e.preventDefault();toggleBinocular();return;}
   if(hike.state.binocular&&(e.code==='Home'||e.code==='End')){
     e.preventDefault();hike.setZoom(e.code==='End'?MAX_SCOPE:MIN_SCOPE);syncOptics(hike.state,performance.now());return;
   }

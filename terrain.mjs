@@ -115,6 +115,11 @@ varying vec3 dolBed;
 uniform float dolUltra;
 uniform float dolWinter;
 uniform float dolOptics;
+#define DOL_BOOT_SLOTS 12
+uniform float dolBootClock;
+uniform int dolBootCount;
+uniform vec4 dolBootBounds;
+uniform vec4 dolBootPosition[DOL_BOOT_SLOTS],dolBootProfile[DOL_BOOT_SLOTS];
 uniform sampler2D dolNoise;
 uniform sampler2D dolMeadow;
 uniform sampler2D dolTurfN;
@@ -216,6 +221,7 @@ const terrainShade=`
     vec3 gMacroB = texture2D(dolAlpine,(mat2(.946,.323,-.323,.946)*gGround-gWarp)*.00612).rgb;
     vec3 gMacro = mix(gMacroA,gMacroB,.46+.61*gFine.g);
     float gDetail = 1.0-smoothstep(18.0,91.0,gProjectedDist);
+    vec3 gMeadowSource=gGrass;
     gGrass=mix(vec3(.562,.512,.401)*(1.+.14*gSeed.z+.09*gFine.x+.17*(gMacro.r-.48)),gGrass,.09+.91*gDetail);
     float gFleck = clamp(.74*gRock.g+.26*gRock.b,0.,1.)-.48;
     float gSalt = gMacro.r-.48;
@@ -226,15 +232,26 @@ const terrainShade=`
     vec3 gLeaf = mix(vec3(.67,.62,.325),vec3(.335,.568,.234),gGreener);
     vec3 gGrassCol = gGrass*gGrass*gLeaf;
     gGrassCol *= (1.0+1.04*gSalt+.36*gBroad.x+.19*gFine.r+.21*gSeed.g);
-    // Painted overlap beneath the distant geometric sward. Two rotated
-    // photographs resolved earlier in this fragment supply the irregular
-    // turf islands, without a repeating near texture or extra lookup.
-    float gFarTurf=smoothstep(94.,158.,gDist)*(1.-smoothstep(630.,797.,gDist))
-      *smoothstep(.12,.68,gTurf);
-    float gMoss=smoothstep(.33,.64,gMacroA.g+.27*gFine.g+.12*gSeed.b);
-    float gSedge=clamp((gMacroB.g-.45)*1.71-gMacroA.b*.19+.33*gSeed.g,-.61,.39);
-    vec3 gFescue=mix(vec3(.872,.888,.879),vec3(1.133,1.275,1.09),gMoss);
-    gGrassCol*=mix(vec3(1.),gFescue*(1.+.40*gSedge),gFarTurf);
+    // Area-filtered dense meadow replaces distant vertical strips. Carry the
+    // resolved photo + medium and macro textures through the transition;
+    // no additional samples and no screen-space noise or moving grass cards.
+    float gFan=smoothstep(49.,124.,gDist);
+    float gHorizon=1.-.36*smoothstep(645.,1100.,gDist);
+    float gBankGuard=(1.-smoothstep(.07,.39,dolBed.z))*(1.-gBeach);
+    float gTreadGuard=1.-smoothstep(.035,.46,gTrailBase);
+    float gMeadowBody=smoothstep(.135,.57,gCover)*gTreadGuard*gBankGuard;
+    float gTurfOpt=gFan*gHorizon*gMeadowBody;
+    // Short dark valleys between clumps and smaller bright blade tips.
+    float gClump=smoothstep(.31,.67,gMacroA.g*.81+gMacroB.r*.26+.11*gFine.g);
+    float gTip=smoothstep(.36,.68,.62*gMeadowSource.g+.31*gMacroB.g+.125*gSeed.r);
+    float gFootprint=1.-smoothstep(1.4,7.2,gOblique);
+    vec3 gMass=mix(vec3(.054,.069,.021),vec3(.154,.178,.044),gClump);
+    gMass+=vec3(.053,.065,.012)*gFootprint*gTip;
+    gMass*=mix(vec3(1.04,.965,.84),vec3(.73,1.07,.89),gGreener);
+    gGrassCol=mix(gGrassCol,gMass,gTurfOpt*.76);
+    // Grass is a continuous low carpet where supported; leave genuinely
+    // bare limestone, trampled route, wet margins and snow to their layers.
+    gTurf=mix(gTurf,max(gTurf,.89*gMeadowBody),gTurfOpt*.91);
     float gPale = smoothstep(.12,.31,gMacro.b-gMacro.r*.57);
     gTurf *= clamp(1.05 + .18*gSeed.x - .18*gPale + .14*gFleck,0.0,1.0);
     // Small colonies of dwarf pine at distance; rendered trees take over nearby.
@@ -408,6 +425,47 @@ const terrainShade=`
       (wRipple.rg*vec2(.037,.011)+wCrystals.rg*gNear*(.083+.033*wPress));
     gNorm=mix(gNorm,wNormal,dolWinter*wCover);
   }
+  // Sub-grid sole relief: the metre-scale DEM is not retessellated. These
+  // compact, oriented hollows alter the lit normal and the compressed surface
+  // together. A cheap spatial gate skips the work outside recent steps.
+  if(dolBootCount>0&&gDist<15.&&gGround.x>=dolBootBounds.x&&gGround.x<=dolBootBounds.z&&
+      gGround.y>=dolBootBounds.y&&gGround.y<=dolBootBounds.w){
+    float aa=min(.39,.10+gOblique*3.25);
+    vec2 pressGrad=vec2(0.);
+    float pressBase=0.,pressLip=0.,pressSnow=0.;
+    for(int j=0;j<DOL_BOOT_SLOTS;j++){
+      if(j>=dolBootCount)break;
+      vec4 b=dolBootPosition[j],p=dolBootProfile[j];
+      vec2 d=gGround-b.xy;
+      if(dot(d,d)>.082)continue;
+      float age=max(0.,dolBootClock-p.x);
+      if(age>=p.z)continue;
+      float load=(.28+.72*smoothstep(.005,.14,age))*
+        (1.-.30*smoothstep(.38,2.1,age))*(1.-smoothstep(p.z*.50,p.z,age));
+      vec2 right=b.zw,forward=vec2(right.y,-right.x);
+      vec2 uv=vec2(dot(right,d),dot(forward,d));
+      vec2 toe=(uv-vec2(p.w*.013,.115))/vec2(.096,.136);
+      vec2 heel=(uv+vec2(p.w*.009,.053))/vec2(.071,.100);
+      float a=dot(toe,toe),h=dot(heel,heel);
+      float shape=min(a,h);
+      float edge=1.-smoothstep(.72-aa,1.24+aa,shape);
+      float rim=smoothstep(.69-aa,1.10,shape)*(1.-smoothstep(1.10,1.54+aa,shape));
+      vec2 grad=a<h?toe/vec2(.096,.136):heel/vec2(.071,.100);
+      float trench=1.-smoothstep(.23,.95,shape);
+      // Orient the inward-facing rim and soften it as its width becomes
+      // subpixel. Most terrain never enters this material branch.
+      float pressure=p.y*load;
+      pressGrad-=2.15*pressure*(right*grad.x+forward*grad.y)*(edge-trench)*(1.-aa)*(1.-aa);
+      pressBase=max(pressBase,edge*pressure);
+      pressLip=max(pressLip,rim*pressure);
+      pressSnow=max(pressSnow,edge*pressure*smoothstep(.030,.039,p.y));
+    }
+    float softGround=1.-smoothstep(.32,.70,gWall);
+    gNorm.xz+=pressGrad*softGround;
+    gCol*=1.-clamp(pressBase*(5.2+.7*dolWinter)+pressLip*2.2,0.,.34)*softGround;
+    gCol+=vec3(.32,.31,.28)*pressLip*(.92+3.15*dolWinter)*softGround;
+    gCol=mix(gCol,gCol*vec3(.81,.91,1.04),clamp(pressSnow*8.*dolWinter*softGround,0.,.31));
+  }
   diffuseColor.rgb = max(vec3(.005),gCol*dolBed.x);
 `;
 const terrainNormal=`
@@ -449,7 +507,7 @@ function paintApproach(T,points){
   return {map,rect:new T.Vector4(loX,loZ,1/(nx*cell),1/(nz*cell))};
 }
 
-async function makeMaterial(T,winter,snowNoise,region){
+async function makeMaterial(T,winter,snowNoise,region,bootPressure){
   const m=new T.MeshLambertMaterial({color:0xc5baa5});
   if(typeof document==='undefined')return m;
   const names=['meadow','turf-n','scree','scree-n','dolostone','dolostone-n','strata','alpine'];
@@ -480,14 +538,14 @@ async function makeMaterial(T,winter,snowNoise,region){
     textures.dolApproachMask={value:approach.map};textures.dolApproachRect={value:approach.rect};
   }
   m.onBeforeCompile=s=>{
-    Object.assign(s.uniforms,textures);
+    Object.assign(s.uniforms,textures,bootPressure);
     s.vertexShader='attribute vec3 bedrock; varying vec3 dolPos; varying vec3 dolN; varying vec3 dolBed;\n'+s.vertexShader
       .replace('#include <begin_vertex>','#include <begin_vertex>\n dolPos=position; dolN=normal; dolBed=bedrock;');
     s.fragmentShader=(approach?'#define DOL_APPROACH 1\n':'')+terrainUniforms+terrainLensFiltering+s.fragmentShader
       .replace('#include <color_fragment>',terrainShade)
       .replace('#include <normal_fragment_maps>',terrainNormal);
   };
-  m.customProgramCacheKey=()=> 'dolomites-limestone-r9-optics'+(approach?':limides-approach':'');
+  m.customProgramCacheKey=()=> 'boot-relief8:' + 'eco8-dense-meadow'+(approach?':limides-approach':'');
   m.userData.optical=power=>{textures.dolOptics.value=power;};
   m.userData.ultra=(mode,cap)=>{
     textures.dolUltra.value=mode==='ultra'?1:0;
@@ -748,7 +806,11 @@ function installPatchCulling(T,scene,group){
 export async function createTerrain(THREE,scene,region){
   const url=new URL('./terrain-data.bin',import.meta.url);
   const winter={value:0},snowNoise={value:null};
-  const material=THREE&&scene?makeMaterial(THREE,winter,snowNoise,region):null;
+  const bootPressure=THREE&&scene?{
+    dolBootClock:{value:0},dolBootCount:{value:0},dolBootBounds:{value:new THREE.Vector4()},
+    dolBootPosition:{value:new Float32Array(12*4)},dolBootProfile:{value:new Float32Array(12*4)}
+  }:null;
+  const material=THREE&&scene?makeMaterial(THREE,winter,snowNoise,region,bootPressure):null;
   let buffer;
   if(region?.files){
     const files=region.files.map(name=>new URL('./'+name,import.meta.url));
@@ -772,7 +834,7 @@ export async function createTerrain(THREE,scene,region){
     buffer=await res.arrayBuffer();
   }
   const world=decodeTerrain(buffer,region);
-  world.winter=winter;world.snowNoise=snowNoise;
+  world.winter=winter;world.snowNoise=snowNoise;world.bootPressure=bootPressure;
   world.setWinter=active=>{winter.value=active?1:0;};
   if(THREE && scene){world.group=buildMesh(THREE,world,await material);scene.add(world.group);installPatchCulling(THREE,scene,world.group);}
   return world;

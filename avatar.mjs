@@ -706,14 +706,23 @@ function makeHead(T,B,parent){
     const q=seed>>>24,p=q/255,x=(i>>2)&127,y=i>>9;
     pixels[i]=Math.round(128+46*(p-.5)-92*p**10);
     pixels[i+1]=96+Math.round(57*(.5+.5*Math.sin(x*.491+y*.294+1.8*Math.sin(y*.245))));
-    pixels[i+2]=(seed>>>9)&255;pixels[i+3]=255;
+    // Two channels shared by all haircuts: aligned fine fibres and broader,
+    // discontinuous locks. Both tile with matching slope at U/V boundaries.
+    const u=x/128*TAU,v=y/128*TAU;
+    const flow=u+.052*Math.sin(v*2+.81*Math.sin(u*3))+.021*Math.sin(v*5-u*4);
+    const fibre=.51*Math.cos(flow*29+1.03*Math.sin(flow*7))
+      +.24*Math.cos(flow*47+.96*Math.sin(v*3+flow*6))
+      +.17*Math.cos(flow*61+.2*Math.sin(v*4-flow*9));
+    const lock=.44*Math.cos(flow*9+1.31*Math.sin(flow*4+v*2))
+      +.32*Math.cos(flow*16-.86*Math.sin(flow*7-v));
+    pixels[i+2]=Math.round(128+122*fibre);pixels[i+3]=Math.round(132+106*lock);
   }
   const pores=new T.DataTexture(pixels,128,128,T.RGBAFormat);
   pores.wrapS=pores.wrapT=T.RepeatWrapping;pores.generateMipmaps=true;
   pores.minFilter=T.LinearMipmapLinearFilter;pores.magFilter=T.LinearFilter;pores.needsUpdate=true;
   const gaze={value:new T.Vector2()},pupilColor={value:new T.Color()},lipColor={value:new T.Vector3()},faceWidth={value:1};
   const material=new T.MeshStandardMaterial({vertexColors:true,map:pores,roughness:.64,metalness:0});
-  material.customProgramCacheKey=()=> 'alpine-portrait-pbr3-cervical';
+  material.customProgramCacheKey=()=> 'alpine-portrait-pbr4-fibre-cervical';
   material.onBeforeCompile=s=>{
     s.uniforms.uEyeAim=gaze;s.uniforms.uIris=pupilColor;s.uniforms.uLip=lipColor;s.uniforms.uFaceWidth=faceWidth;
     s.vertexShader=s.vertexShader.replace('#include <common>',`#include <common>
@@ -740,11 +749,17 @@ function makeHead(T,B,parent){
     `).replace('#include <map_fragment>',`
       // Small surface variations blur into each other at hiking distance.
       // The map is an in-memory tile of pores, sebum and fine hair fibres.
-      vec2 portraitUv=vMapUv*vec2(vPortrait.z>.5?3.2:1.,vPortrait.z>.5?.62:1.);
-      vec3 portraitSample=texture2D(map,portraitUv).rgb;
-      float portraitGrain=portraitSample.r-.5;
+      // On the scalp the UV follows brush direction, not world-space XY.
+      float scalp=step(.5,vPortrait.z);
+      vec4 portraitSample=texture2D(map,vMapUv);
+      float fibre=portraitSample.b-.5, lock=portraitSample.a-.52;
+      float portraitGrain=mix(portraitSample.r-.5,.82*fibre+.51*lock,scalp);
     `).replace('#include <color_fragment>',`#include <color_fragment>
-      diffuseColor.rgb*=1.+(portraitGrain+(.5+portraitSample.g)*.18-.17)*vPortrait.y*.64;
+      float skinAlbedo=(portraitGrain+(.5+portraitSample.g)*.18-.17)*vPortrait.y*.64;
+      diffuseColor.rgb*=1.+mix(skinAlbedo, .68*fibre+.49*lock, scalp);
+      // The scalp catches a thin warm scatter on backlit ridges; fine
+      // variation stays in the material even when silhouettes mip down.
+      diffuseColor.rgb+=scalp*(.004+.007*max(0.,lock))*vec3(1.,.81,.65);
       float lipShade=0.;
       if(vFeature.z<-65.&&vFeature.y>86.&&vFeature.y<103.){
         float lx=vFeature.x*uFaceWidth, ly=vFeature.y, ax=abs(lx);
@@ -778,12 +793,13 @@ function makeHead(T,B,parent){
         diffuseColor.rgb+=vec3(.186,.208,.231)*(1.-smoothstep(.26,.60+aa,length(glint)))*lidLit;
       }
     `).replace('#include <roughnessmap_fragment>',`
-      float roughnessFactor=clamp(vPortrait.x-.12*portraitGrain-lipShade*.056,.12,.88);
+      float roughnessFactor=clamp(vPortrait.x-.12*portraitGrain-lipShade*.056-.24*scalp*lock,.12,.88);
     `).replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
       vec3 skinDx=dFdx(-vViewPosition),skinDy=dFdy(-vViewPosition);
       vec3 skinT1=cross(skinDy,normal),skinT2=cross(normal,skinDx);
       float skinArea=dot(skinDx,skinT1)*faceDirection;
-      vec2 skinGrad=vec2(dFdx(portraitGrain),dFdy(portraitGrain))*.00044*vPortrait.y;
+      float microHeight=mix(portraitGrain*.00044*vPortrait.y, .00026*fibre+.00067*lock,scalp);
+      vec2 skinGrad=vec2(dFdx(microHeight),dFdy(microHeight));
       normal=normalize(max(abs(skinArea),1e-11)*normal-sign(skinArea)*(skinT1*skinGrad.x+skinT2*skinGrad.y));
     `);
   };
@@ -792,7 +808,7 @@ function makeHead(T,B,parent){
   const defaults={width:50,jaw:50,nose:50,eyes:50,skin:1,eyeColor:0,hairColor:1,hair:1,beard:0};
   const limits={width:100,jaw:100,nose:100,eyes:100,skin:4,eyeColor:3,hairColor:4,hair:3,beard:2};
   const skinSurf=[.65,.69,0,0],lipsSurf=[.59,.36,0,0],wetSurf=[.44,.145,0,0],
-    globeSurf=[.238,0,0,1],hairSurf=[.738,.51,1,0],cutSurf=[.65,.23,0,0];
+    globeSurf=[.238,0,0,1],hairSurf=[.683,.51,1,0],cutSurf=[.65,.23,0,0];
   let applied,blinks=[],lastBlink=0,neckRest=null;
   const lastNeck=new T.Quaternion(0,0,0,0);
   function bendNeck(g){
@@ -870,8 +886,9 @@ function makeHead(T,B,parent){
     const nostrilInk=tint(blend(lip,hair,.53),.38);
     // Upper bounds cover every combination of hair and beard. Buffer
     // views keep slider changes from churning dynamically growing arrays.
-    const pos=new Float32Array(16400*3),col=new Float32Array(16400*3),idx=new Uint16Array(92000),
-      uv=new Float32Array(16400*2),surfaces=new Float32Array(16400*4),eye=new Float32Array(16400*2),moving=[];
+    const pos=new Float32Array(17600*3),col=new Float32Array(17600*3),idx=new Uint16Array(99000),
+      uv=new Float32Array(17600*2),surfaces=new Float32Array(17600*4),eye=new Float32Array(17600*2),moving=[];
+    let hairSeam=-1;
     let vc=0,ic=0;
     const fall=t=>1/(1+t*t*(1+t*t*.64));
     const bell=(x,y,w,h)=>fall(x/w)*fall(y/h);
@@ -992,10 +1009,10 @@ function makeHead(T,B,parent){
       const [dx,,dz]=headSample(r,jawY+3.2);
       const base=[
         // y, half-width, front depth, rear depth, depth centre
-        [-88,68,58,70,8],[-57,65,54,69,8],[-37,61,49,64,7],
-        [-19,56,45,60,7],[-3,50,42,57,8],[12,46.7,40,55.8,9.8],
-        [27+5.7*back,44.3,37.8,53.4,11.8],[39+14.5*back,43.5,35.4,51.5,12.4],
-        [47+25.3*back+7.0*side,44.9,35.5,49.1,11.4]
+        [-88,68,58,70,8],[-57,65,54,69,8],[-37,63,50,65,7],
+        [-19,60,48,62,7],[-3,56.7,46,61,8],[12,53,43.8,59.3,9.3],
+        [27+5.7*back,50.4,41.9,57,10.9],[39+14.5*back,49.4,39,55.6,11.4],
+        [47+25.3*back+7.0*side,48.5,38.4,53.1,10.8]
       ].map(([y,w,f,b,oz])=>{
         const tendonAngle=.45+1.15*ss(-19,113,y);
         const sc=bell(A-tendonAngle,y-36,.16,39.);
@@ -1197,27 +1214,45 @@ function makeHead(T,B,parent){
           const ell=Math.hypot(x/(side[0]+2.1),(z-cz)/((side[2]-side[1])*.5+2.7));
           if(ell<1.016){const m=1.016/Math.max(.075,ell);x*=m;z=cz+(z-cz)*m;}
         }
-        const value=(.926+.126*wrap+.109*fn+.10*fiber+.113*liftFront)*(.688+.312*lift);
+        const value=(.975+.071*wrap+.063*fn+.043*fiber+.086*liftFront)*(.79+.21*lift);
         return [x,h,z,value,fn];
       }
+      hairSeam=vc;
       grid(112,20,(u,v,i,j)=>{
-        const [x,y,z,value,fn]=cut(u*TAU,Math.max(0,(j-2)/18));
-        const k=j===0?.84:j===1?.972:1;
-        vertex(k*x,y-(j===1?.78:0),k*z,blend(hairRoot,hair,.77+.16*fn),value*k*k,hairSurf);
-      },true);
+        const t=Math.max(0,(j-2)/18),a=u*TAU;
+        const [x,y,z,value,fn]=cut(a,t);
+        const k=j===0?.84:j===1?.975:1;
+        vertex(k*x,y-(j===1?.78:0),k*z,blend(hairRoot,hair,.79+.15*fn),value*k*k,hairSurf);
+        const uFlow=swipe?.14:waves?.087:.033;
+        uv[(vc-1)*2]=3*(u+uFlow*Math.sin(2.21*t)*(1+.19*cos(a*3))
+          +.011*sin(a*5+.4)*sin(3.11*t));
+        uv[(vc-1)*2+1]=v*2+.091*sin(a*2)*t;
+      });
       // A few contour wisps at the part, short enough to avoid needles
       // at gameplay distance. Their roots curve with the chosen haircut.
-      for(let i=0;i<48;i++){
-        const a=(i-23.5)*.056+sin(i*5.8)*.038;
-        const q=sin(i*37.4),reach=(short?3.4:5.9)*(q*q*.55+.45);
-        const [x,y,z]=cut(a,.016+.016*sin(i*9.7)**2);
-        if(z>-36)continue;
-        const tintColor=blend(hairRoot,skinAt(x,y,z),.098+.089*q*q);
-        grid(2,4,(u,v)=>{
-          const w=.32+.37*q*q;
-          vertex(x+v*v*(swipe?-3.8:1.85*q)+(u-.5)*w*(1-.98*v),y-reach*v,
-            z+.53*v-.67*sin(v*PI),tintColor,1.-.28*v+.11*q,hairSurf);
-        },false,true);
+      for(let i=0;i<112;i++){
+        const a=i/112*TAU+sin(i*5.8)*.023;
+        const q=sin(i*37.4),n=cos(a),e=sin(a),front=ss(.22,.95,n);
+        const t=.007+.029*sin(i*9.7)**2;
+        const reach=(short?3.3:6.3)*(q*q*.55+.45)*(.66+.34*front);
+        const [x,y,z]=cut(a,t);
+        const tintColor=blend(hairRoot,hair,.53+.18*q);
+        // A three-sided taper stays visible at either profile and casts
+        // tiny silhouette interruptions, with the roots sealed in the cap.
+        const first=vc;
+        for(let j=0;j<4;j++)for(let k=0;k<3;k++){
+          const v=j/3,w=(.31+.31*q*q)*(1-.97*v);
+          const t2=k*TAU/3,side=w*cos(t2),lift=w*sin(t2);
+          const drift=v*v*(swipe?-3.4:1.45*q);
+          vertex(x+side*n+lift*e+drift,y-reach*v,
+            z+side*e-lift*n+.85*n*sin(PI*v)-1.55*n*v,tintColor,.84+.10*q+.16*v,hairSurf);
+          uv[(vc-1)*2]=3*(a/TAU)+.006*cos(t2);
+          uv[(vc-1)*2+1]=t-v*.089;
+          if(j===3)continue;
+          const b=first+j*3+k,c=first+j*3+(k+1)%3;
+          idx[ic++]=b;idx[ic++]=b+3;idx[ic++]=c;
+          idx[ic++]=c;idx[ic++]=b+3;idx[ic++]=c+3;
+        }
       }
     }
     const geometry=new T.BufferGeometry();
@@ -1227,7 +1262,17 @@ function makeHead(T,B,parent){
     geometry.setAttribute('portraitSurface',attr(surfaces,4));
     geometry.setAttribute('eyeCoord',attr(eye,2));
     geometry.setIndex(new T.BufferAttribute(idx.subarray(0,ic),1));
-    geometry.computeVertexNormals();geometry.computeBoundingSphere();
+    geometry.computeVertexNormals();
+    if(hairSeam>=0){
+      const n=geometry.attributes.normal.array;
+      for(let j=0;j<=20;j++){
+        const a=(hairSeam+j*113)*3,b=a+112*3;
+        const x=n[a]+n[b], y=n[a+1]+n[b+1], z=n[a+2]+n[b+2];
+        const r=1/(Math.hypot(x,y,z)||1);
+        n[a]=n[b]=x*r;n[a+1]=n[b+1]=y*r;n[a+2]=n[b+2]=z*r;
+      }
+    }
+    geometry.computeBoundingSphere();
     face.geometry.dispose();face.geometry=geometry;applied=f;blinks=moving;lastBlink=0;
     // Only the lower neck and the first contact row are animated.
     neckRest={count:neckRings*ringSize,n:ringSize,weights,positions:pos.slice(0,3*neckRings*ringSize)};
@@ -1554,7 +1599,8 @@ export async function createAvatar(T,scene){
         px=cos*(wx-x)-sin*(wz-z);pz=sin*(wx-x)+cos*(wz-z);
         l.stance=true;
       }else l.stance=false;
-      if(struck)state.onFootContact?.(wx-.031*sin,wz-.031*cos,yaw-s*.058,s);
+      if(!plant||!grounded||reset)l.soilDepth=0;
+      if(struck)l.soilDepth=state.onFootContact?.(wx-.031*sin,wz-.031*cos,yaw-s*.058,s,jog)||0;
       const fore=terrain(wx-.142*sin,wz-.142*cos),rear=terrain(wx+.071*sin,wz+.071*cos);
       const right=terrain(wx+.061*cos,wz-.061*sin),left=terrain(wx-.061*cos,wz+.061*sin);
       const base=(right+left)*.50, pitch=clamp(Math.atan2(fore-rear,.213),-.62,.62);
@@ -1578,7 +1624,10 @@ export async function createAvatar(T,scene){
         -.097*ny+.0715*nz, -.097*ny-.1255*nz, -.093*ny-.1685*nz, -.064*ny-.21*nz);
       const footRise=Math.max(0,footHeight-ankle);
       const raise=gait*lift*(.142+.113*jog+.064*Math.abs(grade))*(1+.20*Math.cos(q*Math.PI));
-      const floor=base*(1-air);
+      // Load builds from heel strike, then releases before swing. Only the
+      // sole IK moves into the yielding substrate; full-map physics stays put.
+      const load=plant?smooth(u/(.31*duty))*(1-smooth((u/duty-.77)/.23)):0;
+      const floor=(base-(l.soilDepth||0)*load)*(1-air);
       l.goal.set(px,floor+footHeight+mix(raise,s===1?.116:.23,air),pz);
       const horizontal2=(px-(hipX+s*.093))**2+(pz-hipZ)**2;
       const reach=l.goal.y+Math.sqrt(Math.max(.09,maxLen*maxLen-horizontal2));

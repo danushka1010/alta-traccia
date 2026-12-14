@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="./creator.css?v=6">
 <link rel="preload" as="image" href="./forest-boughs.webp">
 <link rel="preload" as="image" href="./forest-profiles.webp">
-<script type="module" src="./main.mjs?v=7"></script>
+<script type="module" src="./main.mjs?v=8"></script>
 </head>
 <body>
 <div id="game" aria-label="Трёхмерная сцена Доломитов"></div>
@@ -30,7 +30,7 @@
     </div>
     <p id="load" class="load" role="status">Подготавливаю рельеф и материалы</p>
   </div>
-  <footer class="menu-foot"><span id="region-caption">01 / ТРЕ-ЧИМЕ-ДИ-ЛАВАРЕДО</span><span>V7 · СВОБОДНОЕ ИССЛЕДОВАНИЕ</span></footer>
+  <footer class="menu-foot"><span id="region-caption">01 / ТРЕ-ЧИМЕ-ДИ-ЛАВАРЕДО</span><span>V8 · СВОБОДНОЕ ИССЛЕДОВАНИЕ</span></footer>
 </div>
 <div id="hud" hidden>
   <div class="topline"><div class="where"><span class="mark"></span><div>ДОЛОМИТЫ<small id="place">Тре-Чиме-ди-Лаваредо</small></div></div>
@@ -38,7 +38,7 @@
   <div class="tools"><button id="mapbtn" title="Карта (M)" aria-label="Карта">Карта</button><button id="adminbtn" title="Панель администратора (Y)" aria-label="Панель администратора">Y</button><button id="pausebtn" title="Пауза (Esc)" aria-label="Пауза">Ⅱ</button></div></div>
   <div class="target"><span id="goal-kind">МАРШРУТ</span><strong id="goal-name"></strong><small id="goal-distance"></small></div>
   <div class="stats"><div><b id="elevation">—</b><small>ВЫСОТА</small></div><div><b id="walked">—</b><small>ПРОЙДЕНО</small></div><div><b id="points">0</b><small>ТОЧКИ МАРШРУТА</small></div></div>
-  <div class="quick"><button id="binocular-btn" title="Бинокль (F)" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9V5h2v7m4-3V5h-2v7M2 15l3-7h4l2 7m2 0 2-7h4l3 7M11 15h2"/><circle cx="6.5" cy="16" r="4.5"/><circle cx="17.5" cy="16" r="4.5"/></svg><span>Бинокль</span></button><button id="viewbtn" title="Камера (C)">От 1-го лица</button><button id="lightbtn" title="Свет (L)">День</button></div>
+  <div class="quick"><button id="binocular-btn" title="Бинокль (G)" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9V5h2v7m4-3V5h-2v7M2 15l3-7h4l2 7m2 0 2-7h4l3 7M11 15h2"/><circle cx="6.5" cy="16" r="4.5"/><circle cx="17.5" cy="16" r="4.5"/></svg><span>Бинокль</span></button><button id="viewbtn" title="Камера (C)">От 1-го лица</button><button id="lightbtn" title="Свет (L)">День</button></div>
   <div id="flight-status" hidden><span id="flight-label"></span></div>
   <div id="flight-touch" hidden><button id="fly-rise" type="button" aria-label="Подняться">↑</button><button id="fly-sink" type="button" aria-label="Снизиться">↓</button></div>
   <div class="touch"><div id="joystick" aria-label="Движение"><div id="knob"></div></div></div>
@@ -55,7 +55,7 @@
   <div class="optic-readout">
     <span class="optic-caption">ПОЛЕВАЯ ОПТИКА</span>
     <div><strong id="optic-mag">6×</strong><span id="optic-range">—</span></div>
-    <small id="optic-hint">Колесо: 4–20× · F: убрать</small>
+    <small id="optic-hint">Колесо: 4–20× · G: убрать</small>
   </div>
   <div class="optic-actions" aria-label="Настройки бинокля">
     <button id="optic-minus" aria-label="Уменьшить кратность">−</button>
@@ -74,7 +74,7 @@
       <div class="map-key"><span><i></i> Ты здесь</span><span><i></i> Тропа</span><span>↑ Север вверху</span></div>
     </div>
     <div id="help-panel" hidden>
-      <dl class="controls"><div><dt>Идти</dt><dd>W A S D</dd></div><div><dt>Смотреть</dt><dd>Мышь или стрелки</dd></div><div><dt>Бежать / перешагнуть</dt><dd>Shift / пробел</dd></div><div><dt>Вид от 1-го / 3-го лица</dt><dd>C</dd></div><div><dt>Бинокль / кратность 4–20×</dt><dd>F / колесо мыши</dd></div><div><dt>Карта / сменить свет</dt><dd>M / L</dd></div><div><dt>Скрыть или вернуть интерфейс</dt><dd>P · Esc — вернуть</dd></div><div><dt>Панель администратора</dt><dd>Y</dd></div></dl>
+      <dl class="controls"><div><dt>Идти</dt><dd>W A S D</dd></div><div><dt>Смотреть</dt><dd>Мышь или стрелки</dd></div><div><dt>Бежать / перешагнуть</dt><dd>Shift / пробел</dd></div><div><dt>Вид от 1-го / 3-го лица</dt><dd>C</dd></div><div><dt>Бинокль / кратность 4–20×</dt><dd>G / колесо мыши</dd></div><div><dt>Включить / выключить полёт</dt><dd>F</dd></div><div><dt>Карта / сменить свет</dt><dd>M / L</dd></div><div><dt>Скрыть или вернуть интерфейс</dt><dd>P · Esc — вернуть</dd></div><div><dt>Панель администратора</dt><dd>Y</dd></div></dl>
       <p>На телефоне двигайся джойстиком слева, а правой частью экрана поворачивай камеру. Кнопка «Бинокль» включает оптику, плюс и минус меняют кратность. От первого лица посмотри вниз, чтобы увидеть шаги.</p>
     </div>
     <div id="pause-panel" hidden>
@@ -88,7 +88,7 @@
         <label class="admin-tile" for="admin-weather"><span>Освещение</span><select id="admin-weather"><option value="0">День</option><option value="1">Золотой час</option><option value="2">Пасмурно</option><option value="3">Рассвет</option><option value="4">Закат</option></select><small>Свет меняется на всей карте.</small></label>
         <label class="admin-tile" for="admin-season"><span>Сезон</span><select id="admin-season"><option value="summer">Лето</option><option value="winter">Зима</option></select><small>Снег и состояние троп на всей карте.</small></label>
       </div>
-      <div class="actions admin-actions"><button id="admin-fly" type="button" class="outline" aria-pressed="false">Включить полёт</button><button id="admin-fps" class="outline" aria-pressed="false">Показать FPS</button><button id="admin-photo" class="outline">Вид без интерфейса</button><button id="admin-reset" class="outline">Начать маршрут заново</button></div>
+      <div class="actions admin-actions"><button id="admin-fly" title="Полёт (F)" type="button" class="outline" aria-pressed="false">Включить полёт</button><button id="admin-fps" class="outline" aria-pressed="false">Показать FPS</button><button id="admin-photo" class="outline">Вид без интерфейса</button><button id="admin-reset" class="outline">Начать маршрут заново</button></div>
       <h3>Переместиться</h3><div class="destinations" id="admin-destinations"></div>
     </div>
     <details class="credits"><summary>Об игре и источниках</summary><p id="credits-text">Авторская реконструкция; не используйте игровую карту для реальной навигации.</p><a href="./CREDITS.txt" target="_blank" rel="noopener">Данные рельефа и лицензии</a></details>
