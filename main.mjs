@@ -1,0 +1,225 @@
+import * as THREE from './three.module.min.js';
+import {createTerrain} from './terrain.mjs';
+import {createEcology} from './ecology.mjs';
+import {createAvatar} from './avatar.mjs';
+import {createHike} from './hike.mjs';
+import {createSky} from './sky.mjs';
+import {createRoute,createAmbience} from './route.mjs';
+import {createMap} from './map.mjs';
+import {createLake} from './lake.mjs';
+
+const el=id=>document.getElementById(id);
+const set=(id,s)=>{const e=el(id);if(e.textContent!==s)e.textContent=s;};
+const show=(id,visible)=>el(id).hidden=!visible;
+const touch=matchMedia('(pointer:coarse)').matches;
+const fmt=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1});
+const met=m=>m<1000?fmt.format(Math.round(m))+' м':fmt.format(m/1000)+' км';
+const game=el('game');
+const visited=new Set();
+let scene,camera,renderer,terrain,sky,hike,avatar,ecology,route,lake,map,sound;
+const requestedQuality=new URLSearchParams(location.search).get('quality');
+let entered=false, modal='', muted=false, photo=false, spot='trail', quality=requestedQuality==='low'?2:requestedQuality==='high'?1:0, mood=0, resumeFocus;
+let toastTimer=0, last=0, uiAt=0, ecoAt=0, qualityTime=0, frames=0, frameSum=0, fps=60, autoDpr=1, glLost=false, software=false, lastRender=-1000, autoLite=false;
+const moods=[['day','День'],['golden','Золотой час'],['overcast','Пасмурно']];
+const qnames=['авто','высокая','легче'];
+const bearings=['С','СВ','В','ЮВ','Ю','ЮЗ','З','СЗ'];
+const ahead=new THREE.Vector3(), initCam=new THREE.Vector3(), initLook=new THREE.Vector3();
+const markerNames=['Приют Ауронцо','Часовня Альпини','Приют Лаваредо','Перевал Лаваредо','Приют Локателли'];
+function waypoints(){return (terrain.waypoints||[]).map((p,i)=>({...p,name:markerNames[i]||p.name,short:p.short||markerNames[i]||p.name}));}
+
+async function boot(){
+  renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance',alpha:false,depth:true,stencil:false});
+  renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1;
+  renderer.shadowMap.enabled=!touch;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+  game.append(renderer.domElement);renderer.domElement.tabIndex=0;renderer.domElement.setAttribute('aria-label','Игровой экран');
+  renderer.domElement.addEventListener('webglcontextlost',e=>{e.preventDefault();glLost=true;hike?.setActive(false);notify('Графика прервана. Если кадр не восстановится, обнови страницу.',0);});
+  renderer.domElement.addEventListener('webglcontextrestored',()=>{glLost=false;show('toast',false);if(entered&&!modal)hike.setActive(true);});
+  scene=new THREE.Scene();camera=new THREE.PerspectiveCamera(touch?67:61,1,.06,42000);
+  const gl=renderer.getContext(), gpu=gl.getExtension('WEBGL_debug_renderer_info');
+  if(gpu)software=/swiftshader|llvmpipe|software/i.test(String(gl.getParameter(gpu.UNMASKED_RENDERER_WEBGL)));
+  autoDpr=software?.67:Math.min(devicePixelRatio||1,touch?1.25:1.5);
+  game.dataset.renderMode=software?'compact':'normal';
+  applyQuality(false);window.addEventListener('resize',resize);
+  set('load','Загружаю данные высот и известняковые склоны…');
+  terrain=await createTerrain(THREE,scene);
+  terrain.waypoints=waypoints();
+  sky=await createSky(THREE,scene,renderer);
+  lake=createLake(THREE,scene,terrain,renderer,()=>sky.sun);
+  terrain.lakeStart=lake?.start;lake?.setQuality?.(!touch&&!software);
+  route=createRoute(THREE,scene,terrain);
+  set('load','Добавляю тропы, лес и туриста…');
+  await new Promise(resolve=>requestAnimationFrame(resolve));
+  ecology=createEcology(THREE,scene,terrain);
+  avatar=await createAvatar(THREE,scene);
+  hike=createHike(THREE,camera,terrain,renderer.domElement);
+  hike.setActive(false);
+  map=createMap(terrain,lake);sound=createAmbience(terrain);
+  if(terrain.credit)el('credits-text').textContent='Авторская реконструкция, не для навигации. '+terrain.credit;
+  if(sky.bindHaze){for(const g of [terrain.group,ecology.group,route.group]) if(g)sky.bindHaze(g);}
+  fillDestinations();configureMenuCamera();
+  if(terrain.update)terrain.update(terrain.start.x,terrain.start.z);
+  ecology.update(terrain.start.x,terrain.start.z,0);route.update(terrain.start.x,terrain.start.z,0);
+  avatar.group.visible=false;
+  applyQuality(false);
+  document.addEventListener('pointerlockerror',()=>{if(entered&&!touch)notify('Если мышь не захватилась, зажми кнопку и тяни кадр или используй стрелки.');});
+  renderer.render(scene,camera);
+  el('play').disabled=el('help').disabled=false;el('directlake').disabled=!lake;set('play','Выйти на тропу');set('load','WASD · мышь · C — сменить вид');
+  requestAnimationFrame(tick);
+}
+function configureMenuCamera(){
+  const sx=terrain.start.x,sz=terrain.start.z,tx=terrain.waypoints.find(p=>Math.hypot(p.x-sx,p.z-sz)>250);
+  const y=terrain.height(sx,sz);
+  initCam.set(sx-29,y+21,sz+93);
+  initLook.set(sx+(tx?.x-sx||340)*.32,y+245,sz-570);
+  camera.position.copy(initCam);camera.lookAt(initLook);sky.update(0,camera.position);
+}
+function resize(){
+  if(!renderer)return;
+  camera.aspect=Math.max(1,innerWidth)/Math.max(1,innerHeight);
+  camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight,false);
+}
+function applyQuality(showText=true){
+  if(!renderer)return;
+  renderer.setPixelRatio(quality===1?Math.min(devicePixelRatio||1,touch?1.35:1.65):quality===2?Math.min(1,devicePixelRatio||1):autoDpr);
+  renderer.shadowMap.enabled=quality===1||(!touch&&!software&&!autoLite&&quality===0);
+  const low=quality===2||(quality===0&&(software||autoLite));
+  terrain?.setQuality?.(low?'low':'high');ecology?.setQuality?.(low?'low':'high');lake?.setQuality?.(!low&&!touch);
+  resize();set('quality','Графика: '+qnames[quality]);if(showText)notify('Графика: '+qnames[quality]);
+}
+function notify(s,ms=2800){
+  clearTimeout(toastTimer);set('toast',s);show('toast',true);
+  if(ms)toastTimer=setTimeout(()=>show('toast',false),ms);
+}
+function start(x,z,kind){
+  if(!hike)return;
+  if(kind&&kind!==spot){spot=kind;if(kind==='lake')mood=1;else mood=0;setMood();}
+  if(!entered){entered=true;show('menu',false);show('hud',true);avatar.group.visible=true;visited.add(0);}
+  if(Number.isFinite(x)&&Number.isFinite(z))hike.reset(x,z);
+  if(spot==='lake'&&Number.isFinite(x)&&Number.isFinite(z)&&lake){
+    const vx=lake.center.x-x,vz=lake.center.z-z;
+    hike.setLook?.(Math.atan2(-vx,-vz),-.012,true);
+  }
+  closePanel(false);hike.setActive(true);
+  if(!muted)Promise.resolve(sound?.enable()).catch(()=>{});
+  if(!touch)hike.pointer?.();
+  notify(spot==='lake'?'Озеро Анторно · свободная прогулка':'WASD — идти · C — камера · M — карта',3900);
+}
+function fillDestinations(){
+  const points=terrain.waypoints.map((p,i)=>({...p,type:'trail',idx:i}));
+  if(lake)points.unshift({...lake.start,name:'Озеро Анторно',type:'lake'});
+  const d=el('destinations');d.replaceChildren();
+  for(const p of points){
+    const b=document.createElement('button');b.className='outline';b.textContent=p.name;
+    const small=document.createElement('small');small.textContent=Math.round(terrain.height(p.x,p.z))+' м';b.appendChild(small);
+    b.addEventListener('click',()=>{if(p.type==='trail')visited.add(p.idx);start(p.x,p.z,p.type);});d.appendChild(b);
+  }
+}
+function setMood(){sky?.setMood?.(moods[mood][0]);lake?.setMood?.(moods[mood][0]);set('lightbtn',moods[mood][1]);}
+function cycleMood(){mood=(mood+1)%moods.length;setMood();notify(moods[mood][1]);}
+function openPanel(kind){
+  if(!terrain)return;
+  if(!modal)resumeFocus=document.activeElement;
+  modal=kind;
+  if(document.pointerLockElement)document.exitPointerLock?.();
+  hike.setActive(false);show('sheet',true);show('map-panel',kind==='map');show('pause-panel',kind==='pause');show('help-panel',kind==='help');
+  set('panel-title',kind==='map'?'Карта тропы':kind==='help'?'Управление':'Пауза');
+  if(kind==='map'){map.draw(el('map-canvas'),hike.state,visited);}
+  el('close').focus();
+}
+function closePanel(lock=false){
+  if(modal){modal='';show('sheet',false);if(resumeFocus instanceof HTMLElement&&resumeFocus.offsetWidth)resumeFocus.focus({preventScroll:true});}
+  if(entered){hike.setActive(true);if(lock&&!touch)hike.pointer?.();}
+}
+function togglePhoto(){
+  if(!entered||modal)return;
+  photo=!photo;document.body.classList.toggle('photo',photo);if(photo)notify('Интерфейс скрыт · P, чтобы вернуть');
+}
+function hud(state){
+  set('elevation',fmt.format(Math.round(state.y))+' м');
+  set('walked',met(state.distance||0));
+  set('points',visited.size+' / '+terrain.waypoints.length);
+  const yaw=((-(state.viewYaw??state.yaw)*180/Math.PI)%360+360)%360;
+  set('compass',bearings[Math.round(yaw/45)%8]+' '+Math.round(yaw)%360+'°');
+  set('viewbtn',state.firstPerson?'От 1-го лица':'От 3-го лица');
+  set('place',spot==='lake'?'Озеро Анторно':'Тре-Чиме-ди-Лаваредо');
+  if(spot==='lake'){set('goal-kind','СВОБОДНАЯ ПРОГУЛКА');set('goal-name','Озеро Анторно');set('goal-distance','M — открыть карту');return;}
+  for(let i=0;i<terrain.waypoints.length;i++){
+    const p=terrain.waypoints[i];
+    if(!visited.has(i)&&Math.hypot(state.x-p.x,state.z-p.z)<32){visited.add(i);notify('Точка маршрута: '+p.name);}
+  }
+  const nearest=terrain.waypoints.find((p,i)=>!visited.has(i));
+  set('goal-kind',nearest?'СЛЕДУЮЩАЯ ТОЧКА':'МАРШРУТ ПРОЙДЕН');
+  set('goal-name',nearest?.name||'Все точки открыты');
+  set('goal-distance',nearest?met(Math.hypot(state.x-nearest.x,state.z-nearest.z))+' по прямой':'Можно продолжить прогулку');
+}
+function tick(time){
+  requestAnimationFrame(tick);
+  const dt=last?Math.min((time-last)/1000,.16):.016;
+  const raw=last?(time-last)/1000:dt;last=time;
+  if(!renderer||document.hidden||glLost)return;
+  if((!entered||modal)&&time-lastRender<(software?310:100))return;
+  lastRender=time;
+  if(!entered){
+    const t=time*.00026;
+    camera.position.copy(initCam).add(ahead.set(Math.sin(t)*17,Math.sin(t*.57)*5,Math.cos(t)*12));
+    camera.lookAt(initLook);
+  } else if(!modal){
+    hike.update(dt);
+    const state=hike.state;
+    avatar.update(dt,{...state,firstPerson:state.renderFirstPerson??state.firstPerson,height:terrain.height});
+    if(time-uiAt>160){uiAt=time;hud(state);}
+    if(!muted)sound?.update(dt,state);
+  }
+  if(entered&&time-ecoAt>70){ecoAt=time;const {x,z}=hike.state;terrain.update?.(x,z);ecology.update(x,z,dt);route.update(x,z,dt);}
+  route.animate?.(time*.001);sky.update((!entered||modal)?Math.min(.2,software?.23:.058):dt,camera.position);lake?.update?.(time*.001,camera.position);renderer.render(scene,camera);
+  if(entered&&!software&&quality===0&&raw<4){
+    frameSum+=raw;frames++;
+    if(time-qualityTime>2600&&frames>7){
+      fps=frames/frameSum;frameSum=0;frames=0;qualityTime=time;
+      if(fps<36&&autoDpr>.73){autoDpr=Math.max(.72,autoDpr*.84);applyQuality(false);}
+      if(fps<20&&!autoLite){autoLite=true;applyQuality(false);}
+    }
+  }
+}
+el('play').addEventListener('click',()=>start());
+el('directlake').addEventListener('click',()=>{if(lake)start(lake.start.x,lake.start.z,'lake');});
+el('help').addEventListener('click',()=>openPanel('help'));
+el('mapbtn').addEventListener('click',()=>openPanel('map'));
+el('pausebtn').addEventListener('click',()=>openPanel('pause'));
+el('close').addEventListener('click',()=>closePanel(entered));
+el('resume').addEventListener('click',()=>closePanel(true));
+el('viewbtn').addEventListener('click',()=>{hike?.toggleView();hud(hike.state);});
+el('lightbtn').addEventListener('click',cycleMood);
+el('restart').addEventListener('click',()=>{visited.clear();visited.add(0);start(terrain.start.x,terrain.start.z,'trail');});
+el('help-inner').addEventListener('click',()=>openPanel('help'));
+el('quiet').addEventListener('click',()=>{muted=!muted;set('quiet',muted?'Звук: выкл.':'Звук: вкл.');if(muted)sound?.stop();else if(entered)Promise.resolve(sound?.enable()).catch(()=>{});});
+el('quality').addEventListener('click',()=>{quality=(quality+1)%3;applyQuality();});
+document.addEventListener('keydown',e=>{
+  if(e.repeat||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.code==='Escape'&&modal){closePanel(false);return;}
+  if(!entered)return;
+  if(e.code==='Escape'&&!modal){if(!document.pointerLockElement)openPanel('pause');return;}
+  if(e.code==='KeyM'){e.preventDefault();modal==='map'?closePanel(false):openPanel('map');return;}
+  if(modal)return;
+  if(e.code==='KeyL')cycleMood();
+  if(e.code==='KeyP')togglePhoto();
+});
+let hadLock=false;
+document.addEventListener('pointerlockchange',()=>{
+  const owns=document.pointerLockElement===renderer?.domElement;
+  if(hadLock&&!owns&&entered&&!modal)openPanel('pause');
+  hadLock=owns;
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&entered){hike?.setActive(false);if(!modal)openPanel('pause');}});
+const stick=el('joystick'),knob=el('knob');
+let stickId=null;
+function dragStick(e){
+  if(e.pointerId!==stickId||!hike)return;
+  const r=stick.getBoundingClientRect(),x=e.clientX-r.left-r.width/2,y=e.clientY-r.top-r.height/2;
+  const cap=33,ratio=Math.max(1,Math.hypot(x,y)/cap),sx=x/ratio,sy=y/ratio;
+  knob.style.transform='translate('+sx+'px,'+sy+'px)';hike.setMove?.(sx/cap,-sy/cap,Math.hypot(sx,sy)>cap*.94);
+}
+function releaseStick(e){if(e.pointerId!==stickId)return;stickId=null;knob.style.transform='';hike?.setMove?.(0,0);}
+stick.addEventListener('pointerdown',e=>{e.preventDefault();stickId=e.pointerId;stick.setPointerCapture(e.pointerId);dragStick(e);});
+stick.addEventListener('pointermove',dragStick);for(const k of ['pointerup','pointercancel','lostpointercapture'])stick.addEventListener(k,releaseStick);
+boot().catch(err=>{console.error(err);set('play','Не загрузилось');set('load','Не удалось открыть 3D-сцену. Включи аппаратное ускорение в Chrome или Edge и обнови страницу.');});

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111b1d"><meta name="description" content="Высокая тропа: пешая 3D-игра среди Доломитовых Альп.">
+<title>Высокая тропа · Доломиты</title><link rel="stylesheet" href="./alpine.css">
+<script type="module" src="./main.mjs"></script>
+</head>
+<body>
+<div id="game" aria-label="Трёхмерная сцена Доломитов"></div>
+<div class="lens" aria-hidden="true"></div>
+<div id="menu" class="menu">
+  <header class="brand">
+    <svg width="43" height="38" viewBox="0 0 43 38" fill="none" aria-hidden="true"><path d="M2 31 14 12l6 8L29 4l12 27H2Z" stroke="currentColor" stroke-width="1.4"/><path d="m22 18 7 4 3-4m-21 4 3 3h5" stroke="currentColor" stroke-width="1.2"/></svg>
+    <span>ALTA TRACCIA<small>46°37′ N &nbsp; 12°18′ E</small></span>
+  </header>
+  <div class="hero">
+    <p class="eyebrow"><span></span> ИТАЛИЯ / ДОЛОМИТЫ</p>
+    <h1>Высокая<br><em>тропа.</em></h1>
+    <p class="dek">Пешком по Доломитам. От известняковых башен Тре-Чиме до тишины у горной воды.</p>
+    <div id="start-controls" class="start-controls">
+      <button id="play" class="gold" disabled>Загружаю горы…</button>
+      <button id="directlake" class="outline" disabled>Озеро Анторно</button>
+      <button id="help" class="outline" disabled>Управление</button>
+    </div>
+    <p id="load" class="load" role="status">Подготавливаю рельеф и материалы</p>
+  </div>
+  <footer class="menu-foot"><span>01 / ТРЕ-ЧИМЕ-ДИ-ЛАВАРЕДО</span><span>СВОБОДНОЕ ИССЛЕДОВАНИЕ · ОДИНОЧНАЯ ИГРА</span></footer>
+</div>
+<div id="hud" hidden>
+  <div class="topline"><div class="where"><span class="mark"></span><div>ДОЛОМИТЫ<small id="place">Тре-Чиме-ди-Лаваредо</small></div></div>
+  <div id="compass" aria-label="Компас">С</div>
+  <div class="tools"><button id="mapbtn" title="Карта (M)" aria-label="Карта">Карта</button><button id="pausebtn" title="Пауза (Esc)" aria-label="Пауза">Ⅱ</button></div></div>
+  <div class="target"><span id="goal-kind">МАРШРУТ</span><strong id="goal-name"></strong><small id="goal-distance"></small></div>
+  <div class="stats"><div><b id="elevation">—</b><small>ВЫСОТА</small></div><div><b id="walked">—</b><small>ПРОЙДЕНО</small></div><div><b id="points">0</b><small>ТОЧКИ МАРШРУТА</small></div></div>
+  <div class="quick"><button id="viewbtn" title="Камера (C)">От 1-го лица</button><button id="lightbtn" title="Свет (L)">День</button></div>
+  <div class="touch"><div id="joystick" aria-label="Движение"><div id="knob"></div></div></div>
+</div>
+<div id="toast" role="status" hidden></div>
+<div id="sheet" class="sheet" hidden>
+  <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="panel-title">
+    <div class="dialog-top"><div><p id="panel-kicker" class="eyebrow">ALTA TRACCIA</p><h2 id="panel-title">Пауза</h2></div><button id="close" class="outline" aria-label="Закрыть">×</button></div>
+    <div id="map-panel" hidden>
+      <canvas id="map-canvas" width="660" height="520" aria-label="Топографическая карта"></canvas>
+      <div class="map-key"><span><i></i> Ты здесь</span><span><i></i> Тропа</span><span>↑ Север вверху</span></div>
+    </div>
+    <div id="help-panel" hidden>
+      <dl class="controls"><div><dt>Идти</dt><dd>W A S D</dd></div><div><dt>Смотреть</dt><dd>Мышь или стрелки</dd></div><div><dt>Бежать / перешагнуть</dt><dd>Shift / пробел</dd></div><div><dt>Вид от 1-го / 3-го лица</dt><dd>C</dd></div><div><dt>Карта / сменить свет</dt><dd>M / L</dd></div><div><dt>Скрыть интерфейс для кадра</dt><dd>P</dd></div></dl>
+      <p>На телефоне двигайся джойстиком слева, а правой частью экрана поворачивай камеру. От первого лица посмотри вниз, чтобы увидеть шаги.</p>
+    </div>
+    <div id="pause-panel" hidden>
+      <div class="actions"><button class="gold" id="resume">Продолжить</button><button class="outline" id="quiet">Звук: вкл.</button><button class="outline" id="quality">Графика: авто</button><button class="outline" id="help-inner">Управление</button><button class="outline" id="restart">К началу тропы</button></div>
+      <h3>Точки старта</h3><div class="destinations" id="destinations"></div>
+    </div>
+    <details class="credits"><summary>Об игре и источниках</summary><p id="credits-text">Авторская реконструкция; не используйте игровую карту для реальной навигации.</p><a href="./CREDITS.txt" target="_blank" rel="noopener">Данные рельефа и лицензии</a></details>
+  </section>
+</div>
+<noscript>Для запуска 3D-игры нужно включить JavaScript.</noscript>
+</body></html>
