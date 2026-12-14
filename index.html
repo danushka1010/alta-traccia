@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#111b1d"><meta name="description" content="Высокая тропа: пешая 3D-игра среди Доломитовых Альп.">
-<title>Высокая тропа · Доломиты</title><link rel="stylesheet" href="./alpine.css?v=2">
-<script type="module" src="./main.mjs?v=2"></script>
+<title>Высокая тропа · Доломиты</title><link rel="stylesheet" href="./alpine.css?v=3">
+<script type="module" src="./main.mjs?v=3"></script>
 </head>
 <body>
 <div id="game" aria-label="Трёхмерная сцена Доломитов"></div>
@@ -30,28 +30,20 @@
 <div id="hud" hidden>
   <div class="topline"><div class="where"><span class="mark"></span><div>ДОЛОМИТЫ<small id="place">Тре-Чиме-ди-Лаваредо</small></div></div>
   <div id="compass" aria-label="Компас">С</div>
-  <div class="tools"><button id="mapbtn" title="Карта (M)" aria-label="Карта">Карта</button><button id="pausebtn" title="Пауза (Esc)" aria-label="Пауза">Ⅱ</button></div></div>
+  <div class="tools"><button id="mapbtn" title="Карта (M)" aria-label="Карта">Карта</button><button id="adminbtn" title="Панель администратора (Y)" aria-label="Панель администратора">Y</button><button id="pausebtn" title="Пауза (Esc)" aria-label="Пауза">Ⅱ</button></div></div>
   <div class="target"><span id="goal-kind">МАРШРУТ</span><strong id="goal-name"></strong><small id="goal-distance"></small></div>
   <div class="stats"><div><b id="elevation">—</b><small>ВЫСОТА</small></div><div><b id="walked">—</b><small>ПРОЙДЕНО</small></div><div><b id="points">0</b><small>ТОЧКИ МАРШРУТА</small></div></div>
   <div class="quick"><button id="binocular-btn" title="Бинокль (F)" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9V5h2v7m4-3V5h-2v7M2 15l3-7h4l2 7m2 0 2-7h4l3 7M11 15h2"/><circle cx="6.5" cy="16" r="4.5"/><circle cx="17.5" cy="16" r="4.5"/></svg><span>Бинокль</span></button><button id="viewbtn" title="Камера (C)">От 1-го лица</button><button id="lightbtn" title="Свет (L)">День</button></div>
   <div class="touch"><div id="joystick" aria-label="Движение"><div id="knob"></div></div></div>
 </div>
 <div id="optics" hidden aria-label="Вид через бинокль">
-  <svg class="lens-view" viewBox="0 0 1000 620" aria-hidden="true">
-    <defs>
-      <mask id="binocular-plate" maskUnits="userSpaceOnUse" x="-14000" y="-14000" width="29000" height="29000">
-        <path fill="white" d="M-14000-14000h29000v29000h-29000z"/>
-        <circle fill="black" cx="340" cy="310" r="272"/>
-        <circle fill="black" cx="660" cy="310" r="272"/>
-      </mask>
-      <radialGradient id="optics-vignette"><stop offset="0.70" stop-color="#193138" stop-opacity="0"/><stop offset="0.91" stop-color="#10191a" stop-opacity=".055"/><stop offset="1" stop-color="#030910" stop-opacity=".66"/></radialGradient>
-    </defs>
-    <rect x="-14000" y="-14000" width="29000" height="29000" fill="#050907" mask="url(#binocular-plate)" opacity=".976"/>
-    <path d="M 500 90 A 272 272 0 1 0 500 530 A 272 272 0 1 0 500 90Z" fill="none" stroke="#060e0c" stroke-width="7" opacity=".76"/>
-    <path d="M 500 90 A 272 272 0 1 0 500 530 A 272 272 0 1 0 500 90Z" fill="none" stroke="#d7e7c4" stroke-width=".8" opacity=".36"/>
-    <ellipse cx="500" cy="310" rx="430" ry="269" fill="url(#optics-vignette)" opacity=".18"/>
-    <path d="M475 310h15m20 0h15m-25-15v7m0 16v7" fill="none" stroke="#e0eadb" stroke-width="1.5" opacity=".58"/>
-    <circle cx="500" cy="310" r="1.75" fill="#f4dfab" opacity=".7"/>
+  <svg id="optic-frame" class="lens-view" aria-hidden="true" preserveAspectRatio="none">
+    <path id="optic-plate" fill="#050907" fill-opacity=".966" fill-rule="evenodd"/>
+    <path id="optic-shadow" fill="none" stroke="#030907" stroke-width="5" opacity=".70"/>
+    <path id="optic-edge" fill="none" stroke="#bdceb4" stroke-width="1" opacity=".39"/>
+    <g id="optic-aim" fill="none" stroke="#eff7ed" stroke-width="1.32" opacity=".67">
+      <path d="M-26 0h15m22 0h15M0-16v7m0 18v7"/><circle r="1.7" fill="#f6de9c" stroke="none"/>
+    </g>
   </svg>
   <div class="optic-readout">
     <span class="optic-caption">ПОЛЕВАЯ ОПТИКА</span>
@@ -64,6 +56,8 @@
     <button id="optic-plus" aria-label="Увеличить кратность">+</button>
   </div>
 </div>
+<button id="photo-exit" class="outline" type="button">Вернуть интерфейс</button>
+<div id="fps-indicator" aria-label="Частота кадров" hidden>— FPS</div>
 <div id="toast" role="status" hidden></div>
 <div id="sheet" class="sheet" hidden>
   <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="panel-title">
@@ -73,12 +67,21 @@
       <div class="map-key"><span><i></i> Ты здесь</span><span><i></i> Тропа</span><span>↑ Север вверху</span></div>
     </div>
     <div id="help-panel" hidden>
-      <dl class="controls"><div><dt>Идти</dt><dd>W A S D</dd></div><div><dt>Смотреть</dt><dd>Мышь или стрелки</dd></div><div><dt>Бежать / перешагнуть</dt><dd>Shift / пробел</dd></div><div><dt>Вид от 1-го / 3-го лица</dt><dd>C</dd></div><div><dt>Бинокль / кратность 4–10×</dt><dd>F / колесо мыши</dd></div><div><dt>Карта / сменить свет</dt><dd>M / L</dd></div><div><dt>Скрыть интерфейс для кадра</dt><dd>P</dd></div></dl>
+      <dl class="controls"><div><dt>Идти</dt><dd>W A S D</dd></div><div><dt>Смотреть</dt><dd>Мышь или стрелки</dd></div><div><dt>Бежать / перешагнуть</dt><dd>Shift / пробел</dd></div><div><dt>Вид от 1-го / 3-го лица</dt><dd>C</dd></div><div><dt>Бинокль / кратность 4–10×</dt><dd>F / колесо мыши</dd></div><div><dt>Карта / сменить свет</dt><dd>M / L</dd></div><div><dt>Скрыть интерфейс для кадра</dt><dd>P</dd></div><div><dt>Панель администратора</dt><dd>Y</dd></div></dl>
       <p>На телефоне двигайся джойстиком слева, а правой частью экрана поворачивай камеру. Кнопка «Бинокль» включает оптику, плюс и минус меняют кратность. От первого лица посмотри вниз, чтобы увидеть шаги.</p>
     </div>
     <div id="pause-panel" hidden>
       <div class="actions"><button class="gold" id="resume">Продолжить</button><button class="outline" id="quiet">Звук: вкл.</button><button class="outline" id="quality">Графика: авто</button><button class="outline" id="help-inner">Управление</button><button class="outline" id="restart">К началу тропы</button></div>
       <h3>Точки старта</h3><div class="destinations" id="destinations"></div>
+    </div>
+    <div id="admin-panel" hidden>
+      <p class="admin-intro">Настройки действуют только в твоей одиночной прогулке.</p>
+      <div class="admin-grid">
+        <label class="admin-tile" for="admin-graphics"><span>Графика</span><select id="admin-graphics"><option value="0">Авто</option><option value="2">Легче</option><option value="1">Высокая</option><option value="3">Ультра</option></select><small>«Ультра» повышает чёткость и нагрузку на видеокарту.</small></label>
+        <label class="admin-tile" for="admin-weather"><span>Освещение</span><select id="admin-weather"><option value="0">День</option><option value="1">Золотой час</option><option value="2">Пасмурно</option><option value="3">Рассвет</option></select><small>Свет меняется на всей карте.</small></label>
+      </div>
+      <div class="actions admin-actions"><button id="admin-fps" class="outline" aria-pressed="false">Показать FPS</button><button id="admin-photo" class="outline">Вид без интерфейса</button><button id="admin-reset" class="outline">Начать маршрут заново</button></div>
+      <h3>Переместиться</h3><div class="destinations" id="admin-destinations"></div>
     </div>
     <details class="credits"><summary>Об игре и источниках</summary><p id="credits-text">Авторская реконструкция; не используйте игровую карту для реальной навигации.</p><a href="./CREDITS.txt" target="_blank" rel="noopener">Данные рельефа и лицензии</a></details>
   </section>

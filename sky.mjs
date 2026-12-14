@@ -158,16 +158,41 @@ export function createSky(THREE, scene, renderer) {
   sun.name = 'Sole / Dolomiti';
   bounce.name = 'Luce diffusa';
   sun.castShadow = true; // renderer.shadowMap.enabled is owned by the quality switch
-  const mapSize = Math.min(2048,renderer?.capabilities?.maxTextureSize || 2048);
-  const span = 66, texel = span / mapSize;
-  sun.shadow.mapSize.set(mapSize,mapSize);
-  Object.assign(sun.shadow.camera,{
-    left:-span/2,right:span/2,top:span/2,bottom:-span/2,near:0.5,far:264
-  });
-  sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.bias = -0.000045;
-  sun.shadow.normalBias = 0.032;
-  sun.shadow.radius = 1.8;
+  const shadow = sun.shadow;
+  const textureLimit = renderer?.capabilities?.maxTextureSize || 2048;
+  const normalMap = Math.min(2048,textureLimit);
+  const ultraMap = textureLimit >= 4096 ? 4096 : normalMap;
+  let shadowTexel = 66 / normalMap, shadowQuality = 'high';
+  function releaseShadowTargets() {
+    shadow.dispose();
+    shadow.map = shadow.mapPass = null;
+  }
+  function configureShadow(mode) {
+    const ultra = mode==='ultra' && ultraMap>normalMap;
+    const size = ultra ? ultraMap : normalMap;
+    const span = ultra ? 78 : 66;
+    shadowTexel = span / size;
+    shadow.mapSize.set(size,size);
+    Object.assign(shadow.camera,{
+      left:-span/2,right:span/2,top:span/2,bottom:-span/2,near:0.5,far:264
+    });
+    shadow.camera.updateProjectionMatrix();
+    shadow.bias = ultra ? -0.000039 : -0.000045;
+    shadow.normalBias = ultra ? 0.022 : 0.032;
+    shadow.radius = 1.8;
+  }
+  configureShadow(shadowQuality);
+  function setQuality(mode) {
+    const next = mode==='low' ? 'low' : mode==='ultra' && ultraMap>normalMap ? 'ultra' : 'high';
+    if (disposed || next===shadowQuality) return;
+    const resized = (next==='ultra') !== (shadowQuality==='ultra');
+    shadowQuality = next;
+    if (resized || next==='low') releaseShadowTargets();
+    if (resized) configureShadow(next);
+    shadow.needsUpdate = true;
+    if (renderer?.shadowMap) renderer.shadowMap.needsUpdate = true;
+    update(0,eye);
+  }
 
   const empty = new THREE.DataTexture(new Uint8Array([0,0,0,255]),1,1);
   empty.needsUpdate = true;
@@ -333,8 +358,8 @@ export function createSky(THREE, scene, renderer) {
     // contact shadows vibrate on the ground, even on steep trail gradients.
     const target = sun.target.position;
     target.copy(eye); target.y -= 1.4;
-    target.addScaledVector(right,roundTo(target.dot(right),texel));
-    target.addScaledVector(up,roundTo(target.dot(up),texel));
+    target.addScaledVector(right,roundTo(target.dot(right),shadowTexel));
+    target.addScaledVector(up,roundTo(target.dot(up),shadowTexel));
     target.addScaledVector(direction,roundTo(target.dot(direction),0.25));
     sun.position.copy(target).addScaledVector(direction,147);
     cloudEye.set((eye.x+307)/6900,(2330-eye.y)/6900,(eye.z-1200)/6900);
@@ -351,8 +376,8 @@ export function createSky(THREE, scene, renderer) {
     if (loaded) uniforms.uAlto.value.dispose();
     if (ridgeLoaded) ridgeMask.value.dispose();
     empty.dispose();
-    sun.shadow.dispose();
+    releaseShadowTargets();
   }
   update();
-  return {sun,direction,update,setMood,bindHaze,dispose};
+  return {sun,direction,update,setMood,setQuality,bindHaze,dispose};
 }

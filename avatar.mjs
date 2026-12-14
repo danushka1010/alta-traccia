@@ -31,8 +31,9 @@ function meshBuilder(T, fabric) {
   function v(x,y,z,clr,mul=1) {
     if(!cache.has(clr))cache.set(clr,new T.Color(clr));
     const col=cache.get(clr); c.push(col.r*mul,col.g*mul,col.b*mul);
-    const [roughness,metalness,grain]=surfaces.get(clr)||CLOTH;
-    surfaces3.push(roughness,metalness,grain);
+    const response=surfaces.get(clr)||CLOTH;
+    const [roughness,metalness,grain]=response;
+    surfaces3.push(roughness,metalness,grain,response===LEATHER||response===RUBBER?1:0);
     p.push(x,y,z); return p.length/3-1;
   }
   // Section format: [height, half-width, half-depth, z center, x center, roundness]
@@ -119,7 +120,7 @@ function meshBuilder(T, fabric) {
     geo.setAttribute('position',new T.Float32BufferAttribute(p,3));
     geo.setAttribute('color',new T.Float32BufferAttribute(c,3));
     geo.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
-    geo.setAttribute('surfaceResponse',new T.Float32BufferAttribute(surfaces3,3));
+    geo.setAttribute('surfaceResponse',new T.Float32BufferAttribute(surfaces3,4));
     geo.setIndex(f);geo.computeVertexNormals();
     let mesh;
     if(!skin)mesh=new T.Mesh(geo,material);
@@ -526,45 +527,70 @@ function makeBinocular(T,B,torso){
 }
 
 function fabricMaterial(T){
-  // One mipmapped sampler serves all parts: waxed ripstop, leather, rubber,
-  // hardcoat alloy and glass use independent roughness and texture amplitude.
-  const n=256,a=new Uint8Array(n*n*4);
-  let seed=65531;
+  // Linear, tileable fabric and tanned-hide atlas: no extra asset download.
+  const n=512,a=new Uint8Array(n*n*4);
+  const hash=(x,y,k=0)=>{
+    let v=Math.imul(x+113,0x4f1bbcdc)^Math.imul(y+541,0x6b373a1d)^Math.imul(k+23,0x1b873593);
+    v=Math.imul(v^(v>>>15),0x85ebca6b);return ((v^(v>>>16))>>>8)/0xffffff;
+  };
+  function noise(x,y,size,k){
+    const mask=n/size-1,ix=Math.floor(x/size),iy=Math.floor(y/size);
+    const fx=smooth(x/size-ix),fy=smooth(y/size-iy);
+    return mix(mix(hash(ix&mask,iy&mask,k),hash((ix+1)&mask,iy&mask,k),fx),
+      mix(hash(ix&mask,(iy+1)&mask,k),hash((ix+1)&mask,(iy+1)&mask,k),fx),fy);
+  }
+  const wave=[.10,.69,.96,.69],minor=[.5,.60,.48,.32,.22,.3,.5,.56];
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-    seed=Math.imul(seed,1664525)+1013904223|0;
-    const f=(seed>>>24)/255,warp=((x&3)===0)?1:0,weft=((y&3)===0)?1:0,
-      crossover=((x^y)&4)===0?warp:weft,rip=(x&31)===0||(y&31)===0,
-      v=.89+.071*f+.019*crossover+.025*rip;
-    const u=(x+y*n)*4;
-    a[u]=255*v;
-    a[u+1]=255*(.28+.20*f+.22*crossover+.11*(warp+weft)+.053*rip);
-    a[u+2]=a[u+3]=255;
+    const k=(x+y*n)*4,f=hash(x,y),fade=noise(x,y,32,2);
+    const isWarp=((x^y)&4)===0,dye=noise(x,y,8,4);
+    const warp=wave[x&3]*minor[y&7],weft=wave[y&3]*minor[x&7];
+    const threads=isWarp?warp*.91+weft*.23:weft*.91+warp*.23;
+    const rip=Math.max(wave[x&3]*Number((x&31)<4),wave[y&3]*Number((y&31)<4));
+    const leather=noise(x,y,4,7)*.72+noise(x+13,y+7,8,8)*.28,pores=smooth((hash(x,y,3)-.922)/.075);
+    a[k]=255*sat(.876+.029*dye+.038*fade+.077*threads+.021*rip+.018*f);
+    a[k+1]=255*sat(.275+.47*threads+.115*rip+.114*f+.081*dye);
+    a[k+2]=255*sat(.32+.51*leather-.12*pores+.109*f);
+    a[k+3]=255*sat(.861+.106*leather+.049*fade-.10*pores);
   }
   const map=new T.DataTexture(a,n,n,T.RGBAFormat);
   map.wrapS=map.wrapT=T.RepeatWrapping;map.generateMipmaps=true;
   map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter;
   map.anisotropy=4;map.needsUpdate=true;
+  const detail={value:1};
   const material=new T.MeshStandardMaterial({vertexColors:true,map,roughness:.85,metalness:.01});
+  material.userData.detail=detail;
   material.onBeforeCompile=s=>{
+    s.uniforms.uTailor=detail;
     s.vertexShader=s.vertexShader
-      .replace('#include <common>','#include <common>\nattribute vec3 surfaceResponse;\nvarying vec3 vSurf;')
+      .replace('#include <common>','#include <common>\nattribute vec4 surfaceResponse;\nvarying vec4 vSurf;')
       .replace('#include <begin_vertex>','#include <begin_vertex>\nvSurf=surfaceResponse;');
     s.fragmentShader=s.fragmentShader
-      .replace('#include <common>','#include <common>\nvarying vec3 vSurf;')
+      .replace('#include <common>','#include <common>\nvarying vec4 vSurf;\nuniform float uTailor;')
       .replace('#include <map_fragment>',`
         vec2 texuv=vMapUv;
-        vec4 ripstop=texture2D(map,texuv);
-        diffuseColor.rgb*=mix(1.0,ripstop.r,vSurf.z);
+        vec4 swatch=texture2D(map,texuv);
+        float hide=smoothstep(.15,.85,vSurf.w);
+        float grain=mix(swatch.g,swatch.b,hide);
+        float dye=mix(swatch.r,swatch.a,hide);
+        if(uTailor>1.5){
+          vec4 crossDetail=texture2D(map,mat2(.89,-.46,.46,.89)*texuv*1.87+vec2(.17,.44));
+          vec4 broad=texture2D(map,texuv*.154+vec2(.31,.63));
+          grain+=(mix(crossDetail.g,crossDetail.b,hide)-.5)*.38;
+          dye*=mix(.958,1.029,smoothstep(.89,.99,mix(broad.r,broad.a,hide)));
+        }
+        diffuseColor.rgb*=mix(1.0,dye,vSurf.z);
       `)
-      .replace('#include <roughnessmap_fragment>','float roughnessFactor = clamp(vSurf.x+(ripstop.g-.5)*.10*vSurf.z,.07,.96);')
+      .replace('#include <roughnessmap_fragment>','float roughnessFactor = clamp(vSurf.x+(grain-.5)*mix(.13,.24,hide)*vSurf.z,.07,.96);')
       .replace('#include <metalnessmap_fragment>','float metalnessFactor = vSurf.y;')
       .replace('#include <normal_fragment_maps>',`
         #include <normal_fragment_maps>
-        vec3 sx=dFdx(-vViewPosition),sy=dFdy(-vViewPosition);
-        vec3 t1=cross(sy,normal),t2=cross(normal,sx);
-        float area=dot(sx,t1)*faceDirection;
-        vec2 dh=vec2(dFdx(ripstop.g),dFdy(ripstop.g))*(vSurf.z*.00046);
-        normal=normalize(max(abs(area),1e-10)*normal-sign(area)*(t1*dh.x+t2*dh.y));
+        if(uTailor>.5){
+          vec3 sx=dFdx(-vViewPosition),sy=dFdy(-vViewPosition);
+          vec3 t1=cross(sy,normal),t2=cross(normal,sx);
+          float area=dot(sx,t1)*faceDirection;
+          vec2 dh=vec2(dFdx(grain),dFdy(grain))*vSurf.z*mix(.00041,.00055,smoothstep(1.,2.,uTailor));
+          normal=normalize(max(abs(area),1e-10)*normal-sign(area)*(t1*dh.x+t2*dh.y));
+        }
       `);
   };
   return material;
@@ -828,6 +854,13 @@ export async function createAvatar(T,scene){
     });
     for(const r of resources)r.dispose();
   }
-  return {group,update,dispose};
+  function setQuality(level){
+    const i=level==='ultra'?2:level==='low'?0:1;
+    const detail=fabric.userData.detail;
+    if(detail.value===i)return;
+    detail.value=i;
+    fabric.map.anisotropy=[1,4,12][i];fabric.map.needsUpdate=true;
+  }
+  return {group,update,dispose,setQuality};
 }
 

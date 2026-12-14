@@ -36,3 +36,20 @@ body.scoping #toast{bottom:100px}
 @media (max-width:790px) and (pointer:coarse){.optic-readout{bottom:max(68px,calc(env(safe-area-inset-bottom) + 55px))}.optic-actions{right:50%;transform:translateX(50%);bottom:max(11px,env(safe-area-inset-bottom))}.optic-actions button{min-height:43px;min-width:45px}body.scoping .touch{display:none}}
 @media (max-width:440px){.quick #binocular-btn span{display:none}.quick #binocular-btn{min-width:35px}.quick #binocular-btn svg{width:17px;height:17px}}
 body.photo .optic-readout,body.photo .optic-actions{display:none}
+
+/* No masking/filter surfaces: one viewport-sized fill with a transparent cutout. */
+.lens-view{position:absolute;inset:0;width:100%;height:100%;transform:none;overflow:hidden}
+.admin-intro{color:var(--muted);margin:-2px 0 15px}
+.admin-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.admin-tile{display:grid;gap:7px;align-content:start;min-width:0;padding:11px 12px;border:1px solid var(--stroke);border-radius:9px;background:#fff5d50b}
+.admin-tile>span{font-size:.79rem;font-weight:660;color:var(--sand)}
+.admin-tile>small{font-size:.71rem;color:var(--muted);line-height:1.34}
+.admin-tile select{display:block;width:100%;height:40px;min-width:0;font:inherit;font-size:.91rem;color:var(--cream);background:#293836;border:1px solid #e1e6c963;border-radius:6px;padding:0 7px;cursor:pointer}
+.admin-tile select:focus-visible{outline:2px solid var(--sand);outline-offset:2px}
+.admin-actions{margin-top:13px}
+#adminbtn{font-weight:720;color:var(--sand);border:1px solid #e9c78951;margin-inline:2px;min-width:33px}
+#fps-indicator{position:fixed;right:max(16px,env(safe-area-inset-right));top:65px;padding:5px 8px;z-index:4;background:#0c1917dc;border:1px solid #9aaf7480;border-radius:6px;font:600 .73rem/1.1 monospace;color:#f3e8bf;pointer-events:none}
+body.photo #fps-indicator{display:none}
+@media(max-width:440px){.admin-grid{gap:7px}.admin-tile{padding:8px}.admin-tile select{font-size:.8rem}.topline{gap:4px} .tools button{padding-inline:5px}}
+#photo-exit{display:none}
+@media(pointer:coarse){body.photo #photo-exit{display:block;position:fixed;bottom:12px;right:12px;z-index:8}}

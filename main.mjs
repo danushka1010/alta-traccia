@@ -1,13 +1,13 @@
 import * as THREE from './three.module.min.js';
-import {createTerrain} from './terrain.mjs?v=2';
-import {createEcology} from './ecology.mjs?v=2';
-import {createAvatar} from './avatar.mjs?v=2';
+import {createTerrain} from './terrain.mjs?v=3';
+import {createEcology} from './ecology.mjs?v=3';
+import {createAvatar} from './avatar.mjs?v=3';
 import {createHike} from './hike.mjs?v=2';
-import {createSky} from './sky.mjs?v=2';
-import {createRoute,createAmbience} from './route.mjs?v=2';
+import {createSky} from './sky.mjs?v=3';
+import {createRoute,createAmbience} from './route.mjs?v=3';
 import {createMap} from './map.mjs';
-import {createLake} from './lake.mjs?v=2';
-import {estimateTerrainDistance} from './optics.mjs';
+import {createLake} from './lake.mjs?v=3';
+import {estimateTerrainDistance,binocularFrame} from './optics.mjs?v=3';
 
 const el=id=>document.getElementById(id);
 const set=(id,s)=>{const e=el(id);if(e.textContent!==s)e.textContent=s;};
@@ -19,14 +19,29 @@ const game=el('game');
 const visited=new Set();
 let scene,camera,renderer,terrain,sky,hike,avatar,ecology,route,lake,map,sound;
 const requestedQuality=new URLSearchParams(location.search).get('quality');
-let entered=false, modal='', muted=false, photo=false, spot='trail', quality=requestedQuality==='low'?2:requestedQuality==='high'?1:0, mood=0, resumeFocus;
+let savedQuality=0;
+try{const v=Number(localStorage.getItem('alta-quality-v3'));if(Number.isInteger(v)&&v>=0&&v<=3)savedQuality=v;}catch{}
+const initialQuality=({auto:0,high:1,low:2,ultra:3})[requestedQuality]??savedQuality;
+let entered=false, modal='', muted=false, photo=false, spot='trail', quality=initialQuality, mood=0, resumeFocus;
 let toastTimer=0, last=0, uiAt=0, ecoAt=0, qualityTime=0, frames=0, frameSum=0, fps=60, autoDpr=1, glLost=false, software=false, lastRender=-1000, autoLite=false;
 const moods=[['day','День'],['golden','Золотой час'],['overcast','Пасмурно'],['dawn','Рассвет']];
-const qnames=['авто','высокая','легче'];
+const qnames=['авто','высокая','легче','ультра'];
+let fpsUi=false, fpsUiAt=0, fpsUiCount=0, fpsUiSum=0, pendingResize=false;
 const bearings=['С','СВ','В','ЮВ','Ю','ЮЗ','З','СЗ'];
 const ahead=new THREE.Vector3(), initCam=new THREE.Vector3(), initLook=new THREE.Vector3();
 const rangeDir=new THREE.Vector3();
 let scopeVisible=false, opticsAt=-Infinity, displayedZoom=1, forceHud=false;
+let opticW=0,opticH=0;
+function layOutOptic(w,h){
+  if(w===opticW&&h===opticH)return;
+  opticW=w;opticH=h;
+  const frame=binocularFrame(w,h);
+  el('optic-frame').setAttribute('viewBox','0 0 '+frame.width+' '+frame.height);
+  el('optic-plate').setAttribute('d',frame.plate);
+  el('optic-shadow').setAttribute('d',frame.outline);
+  el('optic-edge').setAttribute('d',frame.outline);
+  el('optic-aim').setAttribute('transform','translate('+frame.x+' '+frame.y+')');
+}
 const aimText=n=>n>999?fmt.format(Math.round(n/100)/10)+' км':fmt.format(n<25?Math.round(n):Math.round(n/5)*5)+' м';
 function syncOptics(state,time){
   const on=!!state.binocular, blend=state.opticsBlend??Number(on);
@@ -37,6 +52,7 @@ function syncOptics(state,time){
     if(active)opticsAt=-Infinity;
   }
   if(!active)return;
+  layOutOptic(innerWidth,innerHeight);
   const zoom=state.zoom??6;
   el('optics').style.opacity=String(Math.min(1,Math.max(0,blend*1.48-.06)));
   el('optics').setAttribute('data-zoom',String(zoom));
@@ -80,8 +96,8 @@ async function boot(){
   terrain.waypoints=waypoints();
   sky=await createSky(THREE,scene,renderer);
   lake=createLake(THREE,scene,terrain,renderer,()=>sky.sun);
-  terrain.lakeStart=lake?.start;lake?.setQuality?.(!touch&&!software);
-  route=createRoute(THREE,scene,terrain);
+  terrain.lakeStart=lake?.start;
+  route=createRoute(THREE,scene,terrain,modeGraphics());
   set('load','Добавляю тропы, лес и туриста…');
   await new Promise(resolve=>requestAnimationFrame(resolve));
   ecology=createEcology(THREE,scene,terrain);
@@ -98,7 +114,7 @@ async function boot(){
   applyQuality(false);
   document.addEventListener('pointerlockerror',()=>{if(entered&&!touch)notify('Если мышь не захватилась, зажми кнопку и тяни кадр или используй стрелки.');});
   renderer.render(scene,camera);
-  el('play').disabled=el('help').disabled=false;el('directlake').disabled=!lake;set('play','Выйти на тропу');set('load','WASD · C — камера · F — бинокль');
+  el('play').disabled=el('help').disabled=false;el('directlake').disabled=!lake;set('play','Выйти на тропу');set('load','WASD · C — камера · F — бинокль · Y — админ-панель');
   requestAnimationFrame(tick);
 }
 function configureMenuCamera(){
@@ -108,18 +124,46 @@ function configureMenuCamera(){
   initLook.set(sx+(tx?.x-sx||340)*.32,y+245,sz-570);
   camera.position.copy(initCam);camera.lookAt(initLook);sky.update(0,camera.position);
 }
+function modeGraphics(){
+  return quality===3?'ultra':quality===2||quality===0&&(software||autoLite)?'low':'high';
+}
 function resize(){
-  if(!renderer)return;
-  camera.aspect=Math.max(1,innerWidth)/Math.max(1,innerHeight);
-  camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight,false);
+  if(!renderer||!camera)return;
+  const w=Math.max(1,innerWidth),h=Math.max(1,innerHeight);
+  const pixels=quality===3?5600000:quality===1?3400000:quality===2?1850000:2700000;
+  const device=devicePixelRatio||1;
+  const want=quality===3?Math.min(Math.max(device,1.4),touch?1.64:2.20):
+    quality===1?Math.min(device,touch?1.35:1.65):quality===2?Math.min(1,device):autoDpr;
+  const maxSize=Math.max(512,renderer.capabilities.maxTextureSize||4096);
+  const dpr=Math.min(want,Math.sqrt(pixels/(w*h)),maxSize/Math.max(w,h));
+  camera.aspect=w/h;camera.updateProjectionMatrix();
+  renderer.setDrawingBufferSize(w,h,dpr);
+  layOutOptic(w,h);
 }
 function applyQuality(showText=true){
   if(!renderer)return;
-  renderer.setPixelRatio(quality===1?Math.min(devicePixelRatio||1,touch?1.35:1.65):quality===2?Math.min(1,devicePixelRatio||1):autoDpr);
-  renderer.shadowMap.enabled=quality===1||(!touch&&!software&&!autoLite&&quality===0);
-  const low=quality===2||(quality===0&&(software||autoLite));
-  terrain?.setQuality?.(low?'low':'high');ecology?.setQuality?.(low?'low':'high');lake?.setQuality?.(!low&&!touch);
-  resize();set('quality','Графика: '+qnames[quality]);if(showText)notify('Графика: '+qnames[quality]);
+  const mode=modeGraphics();
+  renderer.shadowMap.enabled=quality===3||quality===1||(!touch&&!software&&!autoLite&&quality===0);
+  const anisotropy=renderer.capabilities.getMaxAnisotropy?.()||1;
+  terrain?.setQuality?.(mode,anisotropy);ecology?.setQuality?.(mode);
+  sky?.setQuality?.(mode);route?.setQuality?.(mode,anisotropy);avatar?.setQuality?.(mode,anisotropy);
+  lake?.setQuality?.(mode==='ultra'?'ultra':mode==='low'||touch?'low':'high');
+  game.dataset.quality=mode;
+  if(modal)pendingResize=true;else resize();
+  set('quality','Графика: '+qnames[quality]);el('admin-graphics').value=String(quality);
+  if(showText)notify('Графика: '+qnames[quality]);
+}
+function changeQuality(value){
+  if(!Number.isInteger(value)||value<0||value>3)return;
+  quality=value;
+  try{localStorage.setItem('alta-quality-v3',String(value));}catch{}
+  applyQuality();
+}
+function toggleFps(){
+  fpsUi=!fpsUi;fpsUiAt=0;fpsUiCount=0;fpsUiSum=0;
+  show('fps-indicator',fpsUi);set('fps-indicator','— FPS');
+  el('admin-fps').setAttribute('aria-pressed',String(fpsUi));
+  set('admin-fps',fpsUi?'Скрыть FPS':'Показать FPS');
 }
 function notify(s,ms=2800){
   clearTimeout(toastTimer);set('toast',s);show('toast',true);
@@ -142,27 +186,32 @@ function start(x,z,kind){
 function fillDestinations(){
   const points=terrain.waypoints.map((p,i)=>({...p,type:'trail',idx:i}));
   if(lake)points.unshift({...lake.start,name:'Озеро Анторно',type:'lake'});
-  const d=el('destinations');d.replaceChildren();
-  for(const p of points){
-    const b=document.createElement('button');b.className='outline';b.textContent=p.name;
-    const small=document.createElement('small');small.textContent=Math.round(terrain.height(p.x,p.z))+' м';b.appendChild(small);
-    b.addEventListener('click',()=>{if(p.type==='trail')visited.add(p.idx);start(p.x,p.z,p.type);});d.appendChild(b);
+  for(const id of ['destinations','admin-destinations']){
+    const d=el(id);d.replaceChildren();
+    for(const p of points){
+      const b=document.createElement('button');b.className='outline';b.textContent=p.name;
+      const small=document.createElement('small');small.textContent=Math.round(terrain.height(p.x,p.z))+' м';b.appendChild(small);
+      b.addEventListener('click',()=>{if(p.type==='trail')visited.add(p.idx);start(p.x,p.z,p.type);});d.appendChild(b);
+    }
   }
 }
-function setMood(){sky?.setMood?.(moods[mood][0]);lake?.setMood?.(moods[mood][0]);set('lightbtn',moods[mood][1]);}
+function setMood(){
+  sky?.setMood?.(moods[mood][0]);lake?.setMood?.(moods[mood][0]);set('lightbtn',moods[mood][1]);el('admin-weather').value=String(mood);
+}
 function cycleMood(){mood=(mood+1)%moods.length;setMood();notify(moods[mood][1]);}
 function openPanel(kind){
   if(!terrain)return;
   if(!modal)resumeFocus=document.activeElement;
   modal=kind;syncOptics(hike.state,performance.now());
   if(document.pointerLockElement)document.exitPointerLock?.();
-  hike.setActive(false);show('sheet',true);show('map-panel',kind==='map');show('pause-panel',kind==='pause');show('help-panel',kind==='help');
-  set('panel-title',kind==='map'?'Карта тропы':kind==='help'?'Управление':'Пауза');
+  hike.setActive(false);show('sheet',true);show('map-panel',kind==='map');show('pause-panel',kind==='pause');show('help-panel',kind==='help');show('admin-panel',kind==='admin');
+  set('panel-title',kind==='map'?'Карта тропы':kind==='help'?'Управление':kind==='admin'?'Панель администратора':'Пауза');
   if(kind==='map'){map.draw(el('map-canvas'),hike.state,visited);}
   el('close').focus();
 }
 function closePanel(lock=false){
   if(modal){modal='';show('sheet',false);if(resumeFocus instanceof HTMLElement&&resumeFocus.offsetWidth)resumeFocus.focus({preventScroll:true});}
+  if(pendingResize){pendingResize=false;resize();}
   if(entered){hike.setActive(true);syncOptics(hike.state,performance.now());if(lock&&!touch)hike.pointer?.();}
 }
 function togglePhoto(){
@@ -191,8 +240,8 @@ function tick(time){
   requestAnimationFrame(tick);
   const dt=last?Math.min((time-last)/1000,.16):.016;
   const raw=last?(time-last)/1000:dt;last=time;
-  if(!renderer||document.hidden||glLost)return;
-  if((!entered||modal)&&time-lastRender<(software?310:100))return;
+  if(!renderer||document.hidden||glLost||modal)return;
+  if(!entered&&time-lastRender<(software?310:100))return;
   lastRender=time;
   if(!entered){
     const t=time*.00026;
@@ -208,6 +257,11 @@ function tick(time){
   }
   if(entered&&time-ecoAt>70){ecoAt=time;const {x,z,binocular,zoom}=hike.state;terrain.update?.(x,z);ecology.update(x,z,dt);route.update(x,z,dt,binocular?zoom:1);}
   route.animate?.(time*.001);sky.update((!entered||modal)?Math.min(.2,software?.23:.058):dt,camera.position);lake?.update?.(time*.001,camera,hike.state.binocular);renderer.render(scene,camera);
+  if(entered&&!modal&&fpsUi&&raw>0&&raw<2){
+    if(!fpsUiAt)fpsUiAt=time;
+    fpsUiCount++;fpsUiSum+=raw;
+    if(time-fpsUiAt>700&&fpsUiCount>=2){set('fps-indicator',Math.round(fpsUiCount/fpsUiSum)+' FPS');fpsUiAt=time;fpsUiCount=0;fpsUiSum=0;}
+  }
   if(entered&&!software&&quality===0&&raw<4){
     frameSum+=raw;frames++;
     if(time-qualityTime>2600&&frames>7){
@@ -233,12 +287,20 @@ el('optic-plus').addEventListener('click',()=>nudgeZoom(1));
 el('restart').addEventListener('click',()=>{visited.clear();visited.add(0);start(terrain.start.x,terrain.start.z,'trail');});
 el('help-inner').addEventListener('click',()=>openPanel('help'));
 el('quiet').addEventListener('click',()=>{muted=!muted;set('quiet',muted?'Звук: выкл.':'Звук: вкл.');if(muted)sound?.stop();else if(entered)Promise.resolve(sound?.enable()).catch(()=>{});});
-el('quality').addEventListener('click',()=>{quality=(quality+1)%3;applyQuality();});
+el('quality').addEventListener('click',()=>changeQuality((quality+1)%4));
+el('adminbtn').addEventListener('click',()=>openPanel('admin'));
+el('admin-graphics').addEventListener('change',e=>changeQuality(Number(e.target.value)));
+el('admin-weather').addEventListener('change',e=>{const selected=Number(e.target.value);if(moods[selected]){mood=selected;setMood();}});
+el('admin-fps').addEventListener('click',toggleFps);
+el('photo-exit').addEventListener('click',()=>{if(photo)togglePhoto();});
+el('admin-photo').addEventListener('click',()=>{closePanel(false);if(!photo)togglePhoto();});
+el('admin-reset').addEventListener('click',()=>{visited.clear();visited.add(0);start(terrain.start.x,terrain.start.z,'trail');});
 document.addEventListener('keydown',e=>{
   if(e.repeat||e.altKey||e.ctrlKey||e.metaKey)return;
   if(e.code==='Escape'&&modal){closePanel(false);return;}
   if(!entered)return;
   if(e.code==='Escape'&&!modal){if(!document.pointerLockElement)openPanel('pause');return;}
+  if(e.code==='KeyY'){e.preventDefault();modal==='admin'?closePanel(true):openPanel('admin');return;}
   if(e.code==='KeyM'){e.preventDefault();modal==='map'?closePanel(false):openPanel('map');return;}
   if(modal)return;
   if(e.code==='KeyF'){e.preventDefault();toggleBinocular();return;}

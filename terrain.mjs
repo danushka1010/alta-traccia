@@ -82,6 +82,7 @@ const terrainUniforms=`
 varying vec3 dolPos;
 varying vec3 dolN;
 varying vec3 dolBed;
+uniform float dolUltra;
 uniform sampler2D dolNoise;
 uniform sampler2D dolMeadow;
 uniform sampler2D dolTurfN;
@@ -107,6 +108,9 @@ const terrainShade=`
   float gCover = (1.0-smoothstep(2350.0,2540.0,gP.y+167.0*gPatch))
     * smoothstep(.686,.913,gN.y+.115*gPatch);
   float gBeach = dolBed.z;
+  float gOblique = length(fwidth(gGround));
+  float gMicro = 1.-smoothstep(.017,.20,gOblique);
+  vec2 gM = mat2(.818,.575,-.575,.818)*gGround*1.17+gSeed.rg*.11;
   float gTurf = gCover*(1.0-gTrail)*(1.0-gBeach);
   // Narrow erosion runnels and longer stone fans break up the treeline.
   vec2 gRunnelUV= vec2(gP.x*.87+gP.z*.34,gP.z*.87-gP.x*.34);
@@ -147,11 +151,22 @@ const terrainShade=`
     gGrassCol *= mix(vec3(1.),vec3(.38,.54,.60),gForest*smoothstep(-.32,.16,gBroad.g+.84*gFine.r+1.4*gSalt));
     gCol = mix(gGrit,gGrassCol,gTurf);
     gCol *= 1.-.28*gBeach;
+    // Irregular metre-scale patches plus fine grit on the Ultra preset.
+    if(dolUltra>.5 && gMicro>.001){
+      vec3 gGrain=texture2D(dolScree,gM+vec2(.21,.43)).rgb;
+      vec3 gFiber=texture2D(dolMeadow,gM*.87-gSeed.gb*.21).rgb;
+      float gCrumb=clamp((mix(gGrain.g,gFiber.g,gTurf)-.50)*1.17,-.41,.37);
+      gCol*=1.+gMicro*gCrumb*(.80-.49*gTurf);
+    }
     if(gNear>.0){
       vec2 gSandN = texture2D(dolScreeN,gWalkUV).rg*2.-1.;
       gSandN = mat2(.896,-.444,.444,.896)*gSandN;
       vec2 gGrassN = texture2D(dolTurfN,gMeadowUV).rg*2.-1.;
       gNorm.xz = mix(gSandN,gGrassN,gTurf)*gNear*.71;
+      if(dolUltra>.5 && gMicro>.001){
+        vec2 gMicroN=texture2D(dolScreeN,gM+vec2(.21,.43)).rg*2.-1.;
+        gNorm.xz+=mat2(.818,-.575,.575,.818)*gMicroN*gMicro*gNear*(.40-.27*gTurf);
+      }
       float gSand = texture2D(dolScree,gWalkUV*3.32+vec2(.21,.51)).g-.50;
       gCol *= (1.0+gNear*(gSand*.91-.04)*(.99-.61*gTurf));
     }
@@ -190,6 +205,18 @@ const terrainShade=`
     vec2 gFaceNX = texture2D(dolStoneN,gX).rg*2.-1.;
     vec2 gFaceNZ = texture2D(dolStoneN,gZ).rg*2.-1.;
     vec3 gRidge = mix(vec3(gFaceNZ.x*sign(gN.z),gFaceNZ.y,0.),vec3(0.,gFaceNX.y,-gFaceNX.x*sign(gN.x)),gPlane);
+    if(dolUltra>.5){
+      vec2 gMx=mat2(.986,.169,-.169,.986)*gX*2.65+gFine.gb*.093;
+      vec2 gMz=mat2(.972,-.235,.235,.972)*gZ*2.73-gFine.rg*.107;
+      float gCliffDetail=1.-smoothstep(.13,.78,length(fwidth(mix(gMz,gMx,gPlane))));
+      if(gCliffDetail>.001){
+        vec3 gChip=mix(texture2D(dolStone,gMz).rgb,texture2D(dolStone,gMx).rgb,gPlane);
+        vec2 gChipN=mix(texture2D(dolStoneN,gMz).rg,texture2D(dolStoneN,gMx).rg,gPlane)*2.-1.;
+        float gChipShade=gChip.g-.51;
+        gCliff*=1.+gCliffDetail*gChipShade*.47;
+        gRidge+=vec3(gChipN.x*gN.z,gChipN.y,-gChipN.x*gN.x)*gCliffDetail*.37;
+      }
+    }
     gRidge.y+=.235*(gShelf-.70*gJoint)*(.32+.68*gExpose);
     // Retain the angular facets of weathered faces and brighten raised layers
     // when sunlit via the actual lighting normal, rather than baked highlights.
@@ -214,13 +241,13 @@ async function makeMaterial(T){
   if(typeof document==='undefined')return m;
   const names=['meadow','turf-n','scree','scree-n','dolostone','dolostone-n','strata','alpine'];
   const keys=['dolMeadow','dolTurfN','dolScree','dolScreeN','dolStone','dolStoneN','dolStrata','dolAlpine'];
-  const textures={},loader=new T.TextureLoader();
+  const textures={dolUltra:{value:0}},loader=new T.TextureLoader();
   const list=await Promise.all(names.map(async (name,i)=>{
     const url=new URL('./terrain-data-'+name+'.webp',import.meta.url);
     const tex=await loader.loadAsync(url.href);
     tex.wrapS=tex.wrapT=T.RepeatWrapping;
     tex.colorSpace=T.NoColorSpace;
-    tex.anisotropy=i===0||i===2?4:2;
+    tex.anisotropy=i===0||i===2?8:4;
     tex.minFilter=T.LinearMipmapLinearFilter;
     tex.magFilter=T.LinearFilter;
     return tex;
@@ -242,8 +269,15 @@ async function makeMaterial(T){
       .replace('#include <color_fragment>',terrainShade)
       .replace('#include <normal_fragment_maps>',terrainNormal);
   };
-  m.customProgramCacheKey=()=> 'dolomites-limestone-r5';
-  m.addEventListener('dispose',()=>{for(const t of Object.values(textures))t.value.dispose();});
+  m.customProgramCacheKey=()=> 'dolomites-limestone-r6';
+  m.userData.ultra=(mode,cap)=>{
+    textures.dolUltra.value=mode==='ultra'?1:0;
+    for(let i=0;i<list.length;i++){
+      const tex=list[i],samples=mode==='ultra'?cap:mode==='low'?2:i===0||i===2?8:4;
+      if(tex.anisotropy!==samples){tex.anisotropy=samples;tex.needsUpdate=true;}
+    }
+  };
+  m.addEventListener('dispose',()=>{for(const t of list)t.dispose();grain.dispose();});
   return m;
 }
 // All resolution levels retain the *entire* outer row of every tile. A fan
@@ -268,9 +302,9 @@ function topology(step){
   }
   return Uint16Array.from(t);
 }
-function adaptiveDetail(world,batches,patch){
+function adaptiveDetail(world,batches,patch,material){
   const levels=[1,2,4,8].map(topology);
-  let oldX=Infinity,oldZ=Infinity,low=false;
+  let oldX=Infinity,oldZ=Infinity,low=false,ultra=false;
   const stats=world.stats={triangles:0};
   function update(x,z,force=false){
     // Check distance every few paces, not every draw. Both the central walking
@@ -286,9 +320,9 @@ function adaptiveDetail(world,batches,patch){
         const cx=patch[4*k]+w*.5,cz=patch[4*k+1]+w*.5;
         const r=Math.max(0,Math.abs(cx-x)-w*.5)**2+Math.max(0,Math.abs(cz-z)-w*.5)**2;
         const d=Math.sqrt(r);
-        const visible=Math.max(0,d-(low?83:188))/step;
+        const visible=Math.max(0,d-(low?83:ultra?330:188))/step;
         let q=low?(visible<31?0:visible<95?1:visible<320?2:3)
-          :(visible<120?0:visible<395?1:visible<750?2:3);
+          :ultra?(visible<191?0:visible<551?1:visible<980?2:3):(visible<120?0:visible<395?1:visible<750?2:3);
         if(Math.abs(cx-38)<706 && Math.abs(cz-465)<295)q=Math.min(q,low?2:0);
         if(Math.abs(cx+2646)<119&&Math.abs(cz-3115)<185&&d<580)q=Math.min(q,d<220?0:1);
         if(lods[k-p]!==q){lods[k-p]=q;changed=true;}
@@ -309,9 +343,12 @@ function adaptiveDetail(world,batches,patch){
     }
     stats.triangles=rendered;
   }
-  world.setQuality=q=>{
-    const next=q==='low'||q==='lite';
-    if(next!==low){low=next;update(oldX,oldZ,true);}
+  world.setQuality=(q,cap=16)=>{
+    const next=q==='low'||q==='lite', nextUltra=q==='ultra';
+    if(next!==low||nextUltra!==ultra){
+      low=next;ultra=nextUltra;material.userData.ultra?.(ultra?'ultra':low?'low':'high',Math.max(1,Number(cap)||16));
+      update(oldX,oldZ,true);
+    }
   };
   world.update=update;
   update(world.start.x,world.start.z,true);
@@ -353,7 +390,7 @@ function buildMesh(T,world,material){
     mesh.receiveShadow=true;mesh.matrixAutoUpdate=false;mesh.name='Alpine bedrock · '+key;
     group.add(mesh);p=end;
   }
-  adaptiveDetail(world,batches,patch);
+  adaptiveDetail(world,batches,patch,material);
   return group;
 }
 export async function createTerrain(THREE,scene){

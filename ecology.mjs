@@ -55,25 +55,34 @@ function masks(T) {
     map.anisotropy=4;map.colorSpace=T.NoColorSpace;return map;
   };
   const r=rng(8213), value=c=>'rgb('+c+','+c+','+c+')';
-  const lawn=make(320,192), sprig=make(320,352), tree=make(384,640), spruce=make(384,640), pine=make(384,640);
-  if (lawn) {
-    // Fine fescue, folded oat grass and a handful of dried seedheads.
-    const c=lawn;
-    for(let i=0;i<163;i++) {
-      const root=160+(r()-.5)*302, end=max(4,min(316,root+18+(r()-.5)*111));
-      const y=184-(.18+r()**1.4*.81)*(176-.24*abs(end-160));
-      const bend=146+(y-177)*.59, w=.67+r()*1.8;
-      const shade=152+r()*101;
-      const g=c.createLinearGradient(0,192,0,y);
-      g.addColorStop(0,value(105));g.addColorStop(.35,value(shade*.88));g.addColorStop(1,value(shade));
-      c.fillStyle=g;c.beginPath();c.moveTo(root-w,193);
-      c.quadraticCurveTo(root-w+(end-root)*.20,bend,end,y);
-      c.quadraticCurveTo(root+w+(end-root)*.26,bend,root+w,193);
+  const lawn=make(512,300), sprig=make(320,352), tree=make(384,640), spruce=make(384,640), pine=make(384,640);
+  if(lawn) {
+    // Micro-curves follow blade bundling, not randomized upright rectangles.
+    // The painted vanes supplement individually modeled foreground grass.
+    const c=lawn,R=rng(33027),W=c.canvas.width,H=c.canvas.height;
+    for(let i=0;i<285;i++){
+      const root=W*(.025+R()*.95), drift=(R()-.48)*(39+102*R());
+      const height=(.22+.72*R()**1.45)*(H-25), tipY=H-height;
+      const tipX=max(6,min(W-6,root+drift)),w=.85+R()*.94+R()**3*1.85;
+      const cur=tipY+height*(.45+.23*R()), fold=(R()-.5)*.83;
+      const lum=160+R()*88, young=R()<.39;
+      const base=young?[.73,.88,.70]:[.93,.89,.72];
+      const leaf=(k)=>'rgb('+base.map(v=>floor(min(255,v*k))).join(',')+')';
+      const g=c.createLinearGradient(root,H-1,tipX,tipY);
+      g.addColorStop(0,leaf(101));g.addColorStop(.3,leaf(lum*.79));g.addColorStop(1,leaf(lum*1.12));
+      c.fillStyle=g;c.beginPath();c.moveTo(root-w*.76,H+2);
+      c.quadraticCurveTo(root+(tipX-root)*(.32+fold*.3),cur,tipX,tipY);
+      c.quadraticCurveTo(root+(tipX-root)*(.32+fold*.3)+w*1.67,cur+3,root+w*.76,H+2);
       c.fill();
-      if(r()<.09 && y>22){
-        c.fillStyle='#ffe7af';
+      if(i%4===0){
+        c.strokeStyle='rgba(245,246,211,.16)';c.lineWidth=.58;
+        c.beginPath();c.moveTo(root,H);c.quadraticCurveTo(root+.4*drift,cur+3,tipX,tipY+1);c.stroke();
+      }
+      if(i%13===2&&tipY>20&&height>H*.6){
+        c.fillStyle='#eed5a2';
         for(let j=0;j<6;j++){
-          c.beginPath();c.ellipse(end+(j%2?2:-2),y-j*2.9,1.25,3.3,j%2?.45:-.45,0,TAU);c.fill();
+          const side=j%2?1:-1;c.beginPath();
+          c.ellipse(tipX+side*(1.2+R()),tipY-2.85*j,1.+R()*.41,2.1+R()*1.5,side*.46,0,TAU);c.fill();
         }
       }
     }
@@ -170,7 +179,7 @@ function masks(T) {
 
   // Separate rough mineral colour and bump channels. Height reflects bedding
   // planes and pits rather than the surface pigment/lichen on top of them.
-  const N=256, data=new Uint8Array(N*N*4), relief=new Uint8Array(N*N*4);
+  const N=320, data=new Uint8Array(N*N*4), relief=new Uint8Array(N*N*4);
   for(let x=0;x<N;x++) for(let z=0;z<N;z++){
     const u=x/N,v=z/N, p=4*(z*N+x);
     const pebble=noise(u*31,v*25,511), weather=noise(u*7,v*12,61);
@@ -180,7 +189,7 @@ function masks(T) {
     const lichen=smooth(.61,.88,noise(u*6,v*5,744)+.28*(pebble-.5))*
           smooth(.21,.72,.59*pebble+.41*sand), oxide=smooth(.58,.95,noise(u*7,v*14,903));
     const salt=smooth(.53,.88,powder(pebble,sand))*.83;
-    const b=190+29*(weather-.5)+41*(pebble-.5)+23*grit+20*salt+10*bedding
+    const b=190+29*(weather-.5)+41*(pebble-.5)+23*grit+17*salt+10*bedding+8*sin(u*347.+v*183.)*(1-fissure)
             -fissure*40-lichen*37-(sand<.16?26:0), bh=135+49*(pebble-.5)+39*(sand-.5)+30*grit+18*bedding-fissure*78;
     data[p]=min(255,b+6+oxide*18);data[p+1]=min(255,b+lichen*10);data[p+2]=min(255,b-oxide*27-lichen*23);data[p+3]=255;
     relief[p]=relief[p+1]=relief[p+2]=max(0,min(255,bh));relief[p+3]=255;
@@ -267,13 +276,54 @@ function blades(T,form=0) {
   }
   return m.finish();
 }
+function tuftFine(T,type=0){
+  // Folded living blades. A lifted midrib and oppositely curved rims make
+  // each blade catch light from different angles without any sprites.
+  const m=geometry(T),r=rng(86519+type*77), count=type===0?7:8;
+  for(let j=0;j<count;j++){
+    const a=(j*.382+r()*.28)*TAU, L=(.27+r()*.66)*(type===1?1.32:.94);
+    const d=(.24+r()*.61)*(type===1?.69:1.12),w=(.010+r()*.018)*(type===1?.61:1.06);
+    const base=polar(a,.029+r()*.099,-.08-r()*.024), prof=r();
+    const tonic=blend([.78,.99,.69],[1.26,1.18,.84],prof**2);
+    let prev=-1;
+    for(let k=0;k<4;k++){
+      const t=k*.242;
+      const leaf=plus(base,polar(a,d*t*t,L*sin(t*2.4)));
+      const n=norm(polar(a,-cos(t*2.15)*.66,.66+t*.39));
+      const width=w*(.51+.61*sin(t*4.17));
+      const l=polar(a+1.57+t*(prof-.52)*1.66,width);
+      const c=mul(tonic,mix(.39,1.4,smooth(-.05,.79,t))*(.91+r()*.15));
+      const stretch=t*t*.18;
+      const i=m.put(sub(leaf,l),n,mul(c,.84),0,t,stretch);
+      m.put(plus(leaf,polar(a,.13*width,.49*width)),norm(blend(n,UP,.16)),c,.5,t,stretch);
+      m.put(plus(leaf,l),n,mul(c,.93),1,t,stretch);
+      if(k)m.idx.push(prev,i,prev+1,prev+1,i,i+1,prev+1,i+1,prev+2,prev+2,i+1,i+2);
+      prev=i;
+    }
+    const tip=plus(base,polar(a,d,L*sin(2.4)));
+    const n=norm(polar(a,-.18,.95));
+    const ti=m.put(tip,n,mul(tonic,1.36),.5,1,.19);
+    m.idx.push(prev,ti,prev+1,prev+1,ti,prev+2);
+    if(type===1&&j<3){
+      const stem=plus(base,polar(a,d*.06,L*1.56));
+      const wp=polar(a+1.57,.0062);
+      m.plane(plus(base,[0,.2,0]),stem,wp,mul(wp,.35),grey(.56),[1.21,1.07,.66],n,.13);
+      for(let k=0;k<4;k++){
+        const bud=plus(stem,polar(a,-.018*(k%2?1:-1),-.031*k));
+        m.tri(bud,plus(bud,polar(a+1.5,.028+k*.003,.053)),plus(bud,polar(a-1.51,.015,.09)),
+          [.96,.86,.54],[.93,.783,.415],[1.32,1.09,.63],n,.132);
+      }
+    }
+  }
+  return m.finish();
+}
 function carpet(T){
-  const m=geometry(T);
+  const m=geometry(T), r=rng(9023);
   for(let i=0;i<3;i++){
-    const a=i*TAU/3;
-    const rad=polar(a+1.57,.57), root=polar(a,.066,-.155);
-    m.plane(root,polar(a,.17,i===1?1.21:.89),rad,rad,
-      grey(.9),grey(1.42),norm(polar(a,.28,.95)),.058);
+    const a=i*TAU/3+r()*.32, rad=polar(a+1.57,.59+i*.046);
+    const root=polar(a,.05+i*.018,-.162);
+    m.plane(root,polar(a,.16+i*.094,i===1?1.18:.86+i*.146),rad,mul(rad,.96),
+      grey(.89),grey(1.49),norm(polar(a,.21,.97)),.075);
   }
   return m.finish();
 }
@@ -377,7 +427,7 @@ function crown(T,form=0) {
       const side=polar(a+1.57,low?.242:length*(form===1?.39:.3)+.011);
       const up=mul(norm(cross(norm(sub(tip,elbow)),norm(side))),low?.161:.023+length*.21);
       const foot=blend(root,elbow,low?.23:.019);
-      const body=grey(.48+r()*.27+t*.17), high=mul([1.4,1.4,1.21],.86+r()*.4);
+      const body=grey(.46+r()*.31+t*.19), high=mul([1.4,1.4,1.21],.86+r()*.4);
       m.plane(foot,tip,mul(side,.81),side,body,high,n,.006,.039);
       m.plane(foot,tip,plus(mul(side,.19),up),plus(mul(side,-.17),mul(up,.84)),
         body,high,n,.006,.039);
@@ -555,7 +605,7 @@ export function createEcology(T,scene,terrain){
   const inMap=(x,z)=>x>x0+.03&&x<x1-.03&&z>z0+.03&&z<z1-.03;
   const path=(x,z)=>terrain.pathDistance?.(x,z)??1e4;
   const wet=(x,z)=>terrain.isWater?.(x,z)===true;
-  let lastX=terrain.start?.x??0,lastZ=terrain.start?.z??0,compact=false,active=false;
+  let lastX=terrain.start?.x??0,lastZ=terrain.start?.z??0,tier=1,active=false;
   let contactX=Infinity,contactZ=Infinity;
   const exclusion=(terrain.obstacles||[]).map(o=>({
     x:o.x,z:o.z,c:cos(o.yaw||0),s:sin(o.yaw||0),dx:(o.hx||o.r||0)+.5,dz:(o.hz||o.r||0)+.5
@@ -597,14 +647,20 @@ export function createEcology(T,scene,terrain){
     return id;
   }
   const fineIds=[
-    ...[0,1,2].map((i)=>batch(['fescue','sedge','oatgrass'][i],blades(T,i),2850,{upright:true,wave:true})),
+    ...[0,1,2].map((i)=>batch(['fescue','sedge','oatgrass'][i],blades(T,i),4050,{upright:true,wave:true})),
 
     batch('shingle',fragment(T,74,false,1),2750),
     ...['edelweiss','arnica','gentian'].map((id,i)=>batch(id,flowers(T,i),230,{upright:true,wave:true}))
   ];
   const fieldIds=[
-    batch('sward',carpet(T),12500,{upright:true,map:art.lawn,cutoff:.22,wave:true}),
+    batch('sward',carpet(T),16300,{upright:true,map:art.lawn,cutoff:.22,wave:true}),
     batch('scree',fragment(T,12,false,2),3950,{map:art.stone})
+  ];
+  const ultraIds=[
+    batch('needlegrass',tuftFine(T,0),1650,{upright:true,wave:true,cast:true}),
+    batch('tall-sedge',tuftFine(T,1),1160,{upright:true,wave:true,cast:true}),
+    batch('blossom-aster',flowers(T,0),190,{upright:true,wave:true}),
+    batch('blossom-gentian',flowers(T,2),168,{upright:true,wave:true})
   ];
   const slopeIds=[
     batch('dolostone',fragment(T,403,true,2),1300,{map:art.stone,crag:true,cast:true}),
@@ -623,19 +679,28 @@ export function createEcology(T,scene,terrain){
     forestIds.push(batch(fTree[i],distantTree(T,i),11000,{upright:true,map:[art.tree,art.spruce,art.pine][i],
       tree:'far',cutoff:.185,receive:false}));
   }
-  const yBlend=(y,x,z)=>1-smooth(2320,2575,y+(noise(x*.041,z*.041)-.5)*133);
-  const grass=(x,z)=>.62*noise(x*.138,z*.138,17)+.27*noise(x*.47,z*.47,108)+.11*noise(x*1.5,z*1.5,7);
+  const yBlend=(y,x,z)=>1-smooth(2335,2573,y+(noise(x*.035,z*.035)-.5)*110);
+  const grass=(x,z)=>.59*noise((x+.07*z)*.122,(z-.16*x)*.13,17)+.29*noise(x*.38,z*.41,108)+.12*noise(x*1.45,z*1.48,7);
   function straw(x,z,dry,r){
-    const hue=sat((noise(x*.09,z*.09,9)-.16)*1.16+.25*r()+.28*dry-.13);
-    return mul(blend([.118,.214,.045],[.383,.282,.114],hue),.69+.57*r());
+    const hue=sat((noise(x*.084,z*.092,9)-.17)*.94+.21*r()+.32*dry-.12);
+    const meadow=blend([.067,.164,.039],[.26,.258,.087],hue);
+    return mul(meadow,.86+.61*r());
   }
-  // Use the same coarse normal per small plot, but ask for the actual walking
-  // surface at EVERY root. No interpolated metre-high floating tufts on ridges.
+  // Each small plot approximates exposed slope; individual roots are sampled
+  // on the actual triangle-walking surface. Never float atop an interpolation.
   function plot(x,z){
-    const y=h(x,z),a=.46;
+    const y=h(x,z),a=.48;
     const gx=(h(x+a,z)-h(x-a,z))/(2*a),gz=(h(x,z+a)-h(x,z-a))/(2*a);
-    const slope=hypot(gx,gz), cover=yBlend(y,x,z)*(1-smooth(.38,.93,slope));
+    const slope=hypot(gx,gz);
+    const cover=yBlend(y,x,z)*(1-smooth(.38,1.02,slope));
     return {gx,gz,slope,cover,dist:path(x,z)};
+  }
+  function patchCover(p,x,z){
+    // Dry exposed runnels remain bare; recesses and broad, flat benches
+    // carry continuous grass. This keeps the pass's rocky character intact.
+    const g=grass(x,z), moisture=.43+.57*smooth(.193,.681,g);
+    const runnel=noise((x+.67*z)*.047,(z-.37*x)*.15,503);
+    return p.cover*moisture*(1-.24*smooth(.63,.965,runnel)*smooth(.17,.73,p.slope));
   }
   function meadow(t,bx,bz,s,r,fine) {
     const plotCount=fine?2:4, side=s/plotCount;
@@ -643,32 +708,60 @@ export function createEcology(T,scene,terrain){
       const cx=bx+(a+.5)*side,cz=bz+(b+.5)*side;
       if(!inMap(cx,cz))continue;
       const p=plot(cx,cz);
-      if(p.slope>1.38||p.dist<1.69-side*.7072)continue;
-      const check=p.dist<2.15+side*.708;
+      if(p.slope>1.38||p.dist<1.695-side*.708)continue;
+      const check=p.dist<2.44+side*.708;
       const n=fine?6:4;
       for(let i=0;i<n*n;i++){
         const x=cx+side*((i%n+r())/n-.5),z=cz+side*((floor(i/n)+r())/n-.5);
-        if(!inMap(x,z)||wet(x,z)||(check&&path(x,z)<1.72)||built(x,z)) continue;
-        const patch=grass(x,z), cover=p.cover*(.19+.81*smooth(.231,.675,patch)), a=r()*TAU;
-        if(r()<cover*(fine?.82:.94)){
-          const y=h(x,z),dry=sat((y-1920)/530+.22*p.slope);
-          const height=(.071+.105*cover+.151*r())*(1-.27*dry);
-          const w=height*(fine?.63+1.08*r():2.36+1.3*r());
-          const meadowKind=noise(x*.177,z*.177,147)*.72+r()*.28;
-          const choice=meadowKind<.37?'sedge':meadowKind>.695?'oatgrass':'fescue';
+        if(!inMap(x,z)||wet(x,z)||built(x,z))continue;
+        const edge=check?path(x,z):9;
+        if(edge<1.723)continue;
+        const cover=patchCover(p,x,z), a=r()*TAU;
+        const shoulder=mix(.57,1.,smooth(1.69,2.34,edge));
+        if(r()<cover*(fine?.92:1.17)*shoulder){
+          const y=h(x,z);
+          const dry=sat((y-1915)/552+.23*p.slope+.19*(.5-grass(x,z)));
+          const ht=(.062+.141*cover+.131*r())*(1-.26*dry);
+          const w=ht*(fine?.76+.94*r():2.74+1.62*r())*mix(.81,1.,shoulder);
+          const meadowKind=noise(x*.177,z*.177,147)*.74+r()*.26;
+          const choice=meadowKind<.38?'sedge':meadowKind>.68?'oatgrass':'fescue';
           const c=straw(x,z,dry,r);
-          add(t,fine?choice:'sward',x,y,z,a,w,height,w,c,p.gx*.45,p.gz*.45);
+          add(t,fine?choice:'sward',x,y,z,a,w,ht,w,c,p.gx*.44,p.gz*.44);
           if(fine&&r()<.043&&p.slope<.46&&noise(x*.31,z*.31,264)>.48){
             const k=noise(x*.14,z*.14,71), type=k<.383?'gentian':k<.629?'arnica':'edelweiss';
-            const f=min(.29,height*(.85+r()*.43));
-            add(t,type,x,y,z,a,f,f,f,grey(.82+r()*.38),p.gx*.29,p.gz*.29);
+            const f=min(.277,ht*(.91+r()*.48));
+            add(t,type,x,y,z,a,f,f,f,grey(.85+r()*.33),p.gx*.29,p.gz*.29);
           }
-        }else if(r()<(fine?.37:.254)*(1-cover*.72)){
-          const w=fine?.019+.116*r()**1.73:.092+.33*r()**1.83;
-          const y=h(x,z),lum=(fine?.29:.51)+r()*(fine?.29:.42);
-          add(t,fine?'shingle':'scree',x,y-w*.011,z,a,w,w*(.35+.66*r()),w*(.52+.49*r()),
-            mul([1.05,1,.92+r()*.17],lum),p.gx,p.gz);
         }
+        const stoneChance=(fine?.275:.206)*(1-cover*.71)*(1+.17*p.slope);
+        if(r()<stoneChance){
+          const w=fine?.019+.099*r()**1.85:.091+.261*r()**1.94;
+          const y=h(x,z),lum=(fine?.29:.56)+r()*(fine?.24:.36);
+          add(t,fine?'shingle':'scree',x,y-w*.01,z,a,w,w*(.39+.61*r()),w*(.51+.37*r()),
+            mul([1.065,1,.90+r()*.15],lum),p.gx,p.gz);
+        }
+      }
+    }
+  }
+  function closeMeadow(t,bx,bz,s,r){
+    const n=11, p=plot(bx+s*.5,bz+s*.5);
+    if(p.cover<.06||p.slope>.93||p.dist<1.7-s*.709)return;
+    for(let i=0;i<n*n;i++){
+      const x=bx+(i%n+r())*s/n,z=bz+(floor(i/n)+r())*s/n;
+      if(!inMap(x,z)||wet(x,z)||built(x,z))continue;
+      if(p.dist<s*.713+1.92&&path(x,z)<1.75)continue;
+      const cover=patchCover(p,x,z);
+      if(r()>cover*.71)continue;
+      const y=h(x,z), dry=sat((y-2020)/492+.26*p.slope);
+      const tall=noise(x*.294,z*.294,606)+.25*(r()-.5)>.615;
+      const a=r()*TAU, ht=(.041+.116*r()+.086*cover)*(1-.23*dry);
+      const w=ht*(.68+.67*r());
+      const color=straw(x,z,dry*.8,r);
+      add(t,tall?'tall-sedge':'needlegrass',x,y,z,a,w,ht,w,color,p.gx*.46,p.gz*.46);
+      if(r()<.034&&p.slope<.43&&cover>.46){
+        const bloom=min(.196,ht*(.91+r()*.62));
+        const type=noise(x*.37,z*.37,531)<.41?'blossom-gentian':'blossom-aster';
+        add(t,type,x,y,z,a,bloom,bloom,bloom,grey(.88+r()*.24),p.gx*.39,p.gz*.39);
       }
     }
   }
@@ -768,19 +861,25 @@ export function createEcology(T,scene,terrain){
   // Different cell sizes per octave: moving 4 m replaces a strip of fine grass,
   // not half a valley's worth of conifers. Visibility radii are shorter than
   // their cache by half a bucket diagonal, so borders cannot reveal a hard cut.
-  function layer(ids,s,step,hi,lo,seed,make){
-    layers.push({ids,s,step,hi,lo,seed,make,cells:new Map(),cx:NaN,cz:NaN});
+  function layer(ids,s,step,hi,lo,seed,make,extra=hi){
+    layers.push({ids,s,step,hi,lo,extra,seed,make,cells:new Map(),cx:NaN,cz:NaN});
   }
-  layer(fineIds,4,2,10.5,6.9,1146,(...a)=>meadow(...a,true));
-  layer(fieldIds,10,6,31,21,8713,(...a)=>meadow(...a,false));
+  layer(fineIds,4,2,10.6,7.1,1146,(...a)=>meadow(...a,true),12.6);
+  layer(fieldIds,10,6,34.8,24.5,8713,(...a)=>meadow(...a,false),40);
   layer(slopeIds,24,10,89,62,3425,slope);
   layer(forestIds,72,14,737,507,1849,forest);
+  layer(ultraIds,4,2,0,0,203791,closeMeadow,7.9);
 
   function stream(l,x,z){
     const cx=Math.round(x/l.step)*l.step,cz=Math.round(z/l.step)*l.step;
     if(cx===l.cx&&cz===l.cz)return;
     l.cx=cx;l.cz=cz;
-    const reach=compact?l.lo:l.hi, pad=l.step*.715+.24;
+    const reach=tier===2?l.extra:tier===1?l.hi:l.lo, pad=l.step*.715+.24;
+    if(!reach){
+      l.cells.clear();
+      for(const id of l.ids){const m=byName.get(id).mesh;m.count=0;m.visible=false;}
+      return;
+    }
     const lim=reach+pad,s=l.s, next=new Map(),sorted=[];
     for(let i=floor((cx-lim)/s);i<=floor((cx+lim)/s);i++)
     for(let j=floor((cz-lim)/s);j<=floor((cz+lim)/s);j++){
@@ -796,7 +895,7 @@ export function createEcology(T,scene,terrain){
       next.set(key,t);sorted.push(t);
     }
     l.cells=next;sorted.sort((a,b)=>a.distance-b.distance);
-    const near=compact?27:38, far=compact?39:58;
+    const near=tier===0?27:tier===2?43:38, far=tier===0?39:tier===2?64:58;
     for(const id of l.ids){
       const {mesh,o,size}=byName.get(id);
       const detail=o.tree==='near',distant=o.tree==='far';
@@ -804,6 +903,9 @@ export function createEcology(T,scene,terrain){
       o.ranges.value.set(edge,radius,near,far);
       const upper=radius+pad,lower=distant?max(0,near-pad):0;
       const arr=mesh.instanceMatrix.array,tints=mesh.instanceColor.array;
+      // Keep the heavier modeled blades sparse on compact GPUs; their shared
+      // seed means this reduction stays spatially fixed while walking.
+      const sparse=tier===0&&(id==='fescue'||id==='sedge'||id==='oatgrass');
       let n=0;
       for(const t of sorted){
         if(t.distance>upper+s*.708)break;
@@ -812,13 +914,14 @@ export function createEcology(T,scene,terrain){
         if(!rec)continue;
         const {mat,col}=rec;
         const count=mat.length/16;
-        if(t.distance+s*.708<upper&&(lower===0||t.distance-s*.708>lower)&&n+count<=size){
+        if(!sparse&&t.distance+s*.708<upper&&(lower===0||t.distance-s*.708>lower)&&n+count<=size){
           arr.set(mat,n*16);tints.set(col,n*3);n+=count;
           continue;
         }
         for(let j=0;j<count&&n<size;j++){
           const k=j*16,d2=(cx-mat[k+12])**2+(cz-mat[k+14])**2;
           if(d2>upper*upper||d2<lower*lower)continue;
+          if(sparse&&(hash((mat[k+12]*61)|0,(mat[k+14]*61)|0,9132)&127)<34)continue;
           for(let m=0;m<16;m++)arr[n*16+m]=mat[k+m];
           for(let m=0;m<3;m++)tints[n*3+m]=col[j*3+m];
           n++;
@@ -853,9 +956,9 @@ export function createEcology(T,scene,terrain){
     }
   }
   function setQuality(q){
-    const low=q==='low'||q==='lite'||q===false||q===0;
-    if(low===compact)return;
-    compact=low;
+    const next=q==='ultra'?2:q==='low'||q==='lite'||q===false||q===0?0:1;
+    if(next===tier)return;
+    tier=next;
     for(const l of layers)l.cx=NaN;
     if(active)update(lastX,lastZ);
   }

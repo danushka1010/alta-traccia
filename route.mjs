@@ -14,10 +14,10 @@ const finite = Number.isFinite;
 function surfaces(T) {
   const tex = {none:[.875,.046,.875,.046]};
   const canvas = typeof document==='undefined'?null:document.createElement('canvas');
-  if (!canvas) return {tex,map:null,surface:null};
+  if (!canvas) return {tex,map:null,pack:()=>null};
   canvas.width=2048; canvas.height=1024;
   const ctx=canvas.getContext('2d'), r=rand(0xd010), gray=v=>'rgb('+v+','+v+','+v+')';
-  if(!ctx) return {tex,map:null,surface:null};
+  if(!ctx) return {tex,map:null,pack:()=>null};
   const cells=[];
   function cell(key,x,y,w,h,action,inset=5) {
     cells.push({key,x,y,w,h});
@@ -74,6 +74,13 @@ function surfaces(T) {
       }y+=h;
     }
     stains(95);speck(9200,1.5,.36);
+    // Pigment in the outer limestone pores, not a coloured grid over the wall.
+    for(let i=0;i<330;i++){
+      const x=512*r(),y=512*r(),a=.11+.17*r();
+      ctx.fillStyle=(r()<.6?'rgba(107,108,70,':'rgba(139,119,84,')+a+')';
+      ctx.fillRect(x,y,.65+r()*3.7,.48+r()*2.2);
+      ctx.fillStyle='rgba(226,216,182,.15)';ctx.fillRect(x+1,y-.7,1.32,.74);
+    }
   });
   cell('wood',512,0,512,512,()=>{
     for(let x=-7;x<512;){
@@ -213,6 +220,9 @@ function surfaces(T) {
     ctx.font='19px sans-serif';ctx.fillText('PATERNSATTEL',37,59);
     ctx.textAlign='right';ctx.font='bold 19px sans-serif';ctx.fillText('2 454 m',479,57);
   });
+  let packed=null;
+  function pack(){
+    if(packed)return packed;
   const dataCanvas=document.createElement('canvas');
   dataCanvas.width=1024;dataCanvas.height=512;
   const dataCtx=dataCanvas.getContext('2d',{willReadFrequently:true});
@@ -256,9 +266,73 @@ function surfaces(T) {
     surface=new T.CanvasTexture(dataCanvas);surface.colorSpace=T.NoColorSpace;
     surface.anisotropy=4;surface.name='Via 101 • mineral and grain relief';
   }
+  return packed=surface;
+  }
   const map=new T.CanvasTexture(canvas);
   map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;map.name='Via 101 • locally painted surfaces';
-  return {tex,map,surface};
+  return {tex,map,pack};
+}
+
+function routeDetail(T){
+  const n=256,data=new Uint8Array(n*n*4),r=rand(0x311ca1);
+  const pressure=Float32Array.from({length:256},()=>r());
+  const grain=Float32Array.from({length:n},(_,x)=>.5+.35*Math.sin(x*18*TAU/n+r()*.43)+.095*Math.sin(x*76*TAU/n));
+  function field(x,y,step){
+    const u=x/step,v=y/step,i=Math.floor(u),j=Math.floor(v);
+    let q=u-i,w=v-j;q=q*q*(3-2*q);w=w*w*(3-2*w);
+    const m=(n/step)-1;
+    const a=pressure[((i&m)+(j&m)*16)],b=pressure[(((i+1)&m)+(j&m)*16)];
+    const c=pressure[((i&m)+((j+1)&m)*16)],d=pressure[(((i+1)&m)+((j+1)&m)*16)];
+    return (a+(b-a)*q)*(1-w)+(c+(d-c)*q)*w;
+  }
+  for(let z=0;z<n;z++)for(let x=0;x<n;x++){
+    const k=(z*n+x)*4,s=r()-.5;
+    const pebble=field(x,z,16),grainShift=Math.floor(6*field(x,z,32)+2*field(x,z,16));
+    data[k]=94+pebble*79+s*45;
+    data[k+1]=67+grain[(x+grainShift)&255]*115+field(x,z,16)*40+s*31;
+    data[k+2]=119+s*54+15*Math.sin((23*x+z)*TAU/n);
+    data[k+3]=255;
+  }
+  const tex=new T.DataTexture(data,n,n);tex.colorSpace=T.NoColorSpace;
+  tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.anisotropy=16;tex.generateMipmaps=true;
+  tex.magFilter=T.LinearFilter;tex.minFilter=T.LinearMipmapLinearFilter;tex.needsUpdate=true;
+  tex.name='Via 101 • Ultra mineral pores and timber grain';
+  return tex;
+}
+function routeUltraShader(mat,preset,micro){
+  mat.customProgramCacheKey=()=>preset()==='ultra'?'via101-surface-ultra-a':'via101-surface';
+  mat.onBeforeCompile=shader=>{
+    if(preset()!=='ultra'||!micro.value)return;
+    shader.uniforms.uRouteFine=micro;
+    shader.vertexShader='varying vec3 vRouteFine;\n'+shader.vertexShader.replace(
+      '#include <worldpos_vertex>','#include <worldpos_vertex>\n vRouteFine = (modelMatrix * vec4(transformed,1.0)).xyz;');
+    shader.fragmentShader='varying vec3 vRouteFine;\nuniform sampler2D uRouteFine;\n'+shader.fragmentShader
+      .replace('#include <map_fragment>',`
+        #include <map_fragment>
+        #ifdef USE_MAP
+          vec3 rDX=dFdx(vRouteFine),rDY=dFdy(vRouteFine);
+          vec3 rPlane=abs(cross(rDX,rDY));
+          vec2 rUV=rPlane.y>max(rPlane.x,rPlane.z)?vRouteFine.xz:
+              rPlane.x>rPlane.z?vRouteFine.zy:vRouteFine.xy;
+          float rRock=1.0-step(0.25,vMapUv.x);
+          float rWall=step(0.5,vMapUv.y),rWood=rWall*step(0.25,vMapUv.x)*(1.0-step(0.5,vMapUv.x));
+          float rTin=rWall*step(0.5,vMapUv.x)*(1.0-step(0.75,vMapUv.x));
+          vec2 rScale=mix(vec2(5.4,5.4),vec2(6.2,1.05),rWood)+rTin*vec2(3.1,1.8);
+          vec3 rFine=texture2D(uRouteFine,rUV*rScale).rgb;
+          float rGrain=mix(mix(rFine.x,rFine.y,rWood),rFine.z,rTin)-0.5;
+          float rFade=(1.0-smoothstep(0.012,0.075,max(length(rDX),length(rDY))))*
+              max(rWall,rRock)*mix(0.60,1.0,rRock+rWood);
+          float rHeight=rGrain*rFade*mix(0.021,0.009,rTin);
+          diffuseColor.rgb*=1.0+rGrain*(0.80+0.34*rWood)*rFade;
+        #endif
+      `)
+      .replace('#include <normal_fragment_maps>',`
+        #include <normal_fragment_maps>
+        #if defined(USE_MAP) && defined(USE_BUMPMAP)
+          normal=perturbNormalArb(-vViewPosition,normal,vec2(dFdx(rHeight),dFdy(rHeight)),faceDirection);
+        #endif
+      `);
+  };
 }
 
 // Batch utilities. All geometry in each distance band is collapsed to a single
@@ -688,18 +762,32 @@ function choughs(T,terrain,group) {
   return {position,fly,material};
 }
 
-export function createRoute(T,scene,terrain) {
+export function createRoute(T,scene,terrain,initialQuality='high') {
   const group=new T.Group();scene.add(group);group.name='Sentiero 101 • Tre Cime di Lavaredo';
-  const {tex,map,surface}=surfaces(T),material=new T.MeshStandardMaterial({
-    map,bumpMap:surface,bumpScale:.047,roughnessMap:surface,roughness:1,
-    metalnessMap:surface,metalness:surface ? .66 : 0,vertexColors:true,side:T.DoubleSide
-  });
+  const {tex,map,pack}=surfaces(T),material=new T.MeshStandardMaterial({map,roughness:1,vertexColors:true,side:T.DoubleSide});
+  let quality='',surface=null;const micro={value:null};
   material.name='Tre Cime • plaster, timber, paint & limestone';
   const farPaint=material.clone();farPaint.name='Tre Cime • distant window panels';
   // At a long view the hardware depth buffer cannot distinguish wood panels
   // centimetres ahead of the wall. Draw only this distant batch biased toward
   // the viewer. Real window frames replace it completely on approach or zoom.
   farPaint.polygonOffset=true;farPaint.polygonOffsetFactor=-.22;farPaint.polygonOffsetUnits=-5;
+  for(const mat of [material,farPaint]) routeUltraShader(mat,()=>quality,micro);
+  let lastX=NaN,lastZ=NaN,lastOptics=1;
+  function setQuality(next='high'){
+    if(next!=='low'&&next!=='ultra')next='high';
+    if(next===quality)return;
+    quality=next;
+    if(next!=='low'&&!surface)surface=pack();
+    if(next==='ultra'&&map&&!micro.value)micro.value=routeDetail(T);
+    const aniso=next==='ultra'?16:next==='high'?8:2,data=next==='low'?null:surface;
+    for(const tex of [map,data])if(tex&&tex.anisotropy!==aniso){tex.anisotropy=aniso;tex.needsUpdate=true;}
+    for(const mat of [material,farPaint]){
+      mat.bumpMap=data;mat.roughnessMap=data;mat.metalnessMap=data;
+      mat.bumpScale=.047;mat.metalness=data ? .66 : 0;mat.needsUpdate=true;
+    }
+    if(finite(lastX)&&finite(lastZ))update(lastX,lastZ,1,lastOptics);
+  }
   const build=()=>builder(T,tex,material);
   const track=routePath(terrain),markers=terrain.waypoints||[],r=rand(311019);
   const draw=[],obstacles=terrain.obstacles??=[],solids=[];
@@ -749,10 +837,12 @@ export function createRoute(T,scene,terrain) {
   }
   const birds=choughs(T,terrain,group);
   function update(x,z,dt,opticsZoom=1){
+    lastX=x;lastZ=z;lastOptics=opticsZoom;
     const zoom=finite(opticsZoom)?clamp(opticsZoom,1,3.4)**2:1;
+    const detail=quality==='ultra'?1.89:quality==='low' ? .485 : 1;
     for(const item of draw){
-      const d=(item.p.x-x)**2+(item.p.z-z)**2;
-      item.mesh.visible=d<item.d2*zoom&&d>=item.near*zoom;item.mesh.castShadow=d<item.shadow;
+      const d=(item.p.x-x)**2+(item.p.z-z)**2,bound=item.d2===44100?detail:1;
+      item.mesh.visible=d<item.d2*zoom*bound&&d>=item.near*zoom*detail;item.mesh.castShadow=d<item.shadow;
     }
     birds.position(x,z);
     if(dt===0)birds.fly(0);
@@ -761,12 +851,12 @@ export function createRoute(T,scene,terrain) {
     group.removeFromParent();
     const used=new Set();
     group.traverse(o=>{if(o.geometry)used.add(o.geometry)});
-    used.forEach(g=>g.dispose());material.dispose();farPaint.dispose();map?.dispose();surface?.dispose();birds.material.dispose();
+    used.forEach(g=>g.dispose());material.dispose();farPaint.dispose();map?.dispose();surface?.dispose();micro.value?.dispose();birds.material.dispose();
     for(const s of solids){const i=obstacles.indexOf(s);if(i>=0)obstacles.splice(i,1)}
   }
   const start=terrain.start||markers[0]||{x:0,z:0};
-  update(start.x,start.z,0);
-  return {group,update,animate:birds.fly,checkPoints:markers,dispose};
+  setQuality(initialQuality);update(start.x,start.z,0);
+  return {group,update,animate:birds.fly,checkPoints:markers,setQuality,dispose};
 }
 
 // All sound is made on-device after a gesture. No microphone, network,

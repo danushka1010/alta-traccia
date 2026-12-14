@@ -92,7 +92,7 @@ export function createLake(THREE,scene,terrain,renderer,readSun){
   u.refTexel.value=new THREE.Vector2(1/480,1/380);
   scene.add(water);
   const superRender=water.onBeforeRender.bind(water), lastCam=new THREE.Vector3(Infinity,Infinity,Infinity), lastRot=new THREE.Quaternion();
-  let enabled=true,frame=0,lastFrame=-1,lastFov=-1,width=480,height=380;
+  let enabled=true,ultra=false,frame=0,lastFrame=-1,lastFov=-1,width=480,height=380;
   water.onBeforeRender=(r,s,c,...args)=>{
     if(!enabled||!water.visible)return;
     const refresh=lastFrame<0||c.position.distanceToSquared(lastCam)>9||Math.abs(c.quaternion.dot(lastRot))<.9994||Math.abs(c.fov-lastFov)>.06||frame-lastFrame>2;
@@ -116,12 +116,12 @@ export function createLake(THREE,scene,terrain,renderer,readSun){
       const pos=camera.position||camera;
       frame++;u.time.value=t;water.visible=Math.hypot(pos.x-CENTER.x,pos.z-CENTER.z)<1600;
       if(enabled&&water.visible){
-        const want=binocular?768:480;
-        if(width!==want){width=want;height=binocular?576:380;water.getRenderTarget().setSize(width,height);u.refTexel.value.set(1/width,1/height);lastFrame=-1;}
+        const want=Math.min(renderer.capabilities.maxTextureSize||2048,ultra?(binocular?1152:960):(binocular?768:480));
+        if(width!==want){width=want;height=Math.round(width*(binocular?.75:.79));water.getRenderTarget().setSize(width,height);u.refTexel.value.set(1/width,1/height);lastFrame=-1;}
       }
       const sun=readSun?.();if(sun?.target)u.sun.value.copy(sun.position).sub(sun.target.position).normalize();
     },
-    setQuality(v){enabled=Boolean(v);u.reflect.value=enabled?1:0;lastFrame=-1;},
+    setQuality(v){enabled=v===true||v==='high'||v==='ultra';ultra=v==='ultra';u.reflect.value=enabled?1:0;lastFrame=-1;},
     setMood(v){u.mood.value=v==='golden'?1:v==='dawn'?.85:v==='overcast'?.10:0;}
   };
 }
