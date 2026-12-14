@@ -7,9 +7,20 @@
 
 const skyVertex = /* glsl */`
   varying vec3 skyRay;
+  varying vec4 lowAndHigh;
+  varying vec2 middleDeck;
+  uniform vec2 uWind;
+  // World-plane intersection times ray.y, linear across every cube face.
+  vec2 deckXZ(float invHeight, vec2 drift) {
+    vec2 eye = cameraPosition.xz - vec2(-307.0,1200.0);
+    float depth = 1.0 + (2330.0-cameraPosition.y)*invHeight;
+    return position.xz*depth + position.y*(eye*invHeight + drift);
+  }
   void main() {
     skyRay = position;
-    // No camera translation: works for both the hiker and the mirror camera.
+    lowAndHigh.xy = deckXZ(1.0/3650.0,1.62*uWind);
+    lowAndHigh.zw = deckXZ(1.0/7950.0,vec2(1.34,0.61)*uWind);
+    middleDeck = deckXZ(1.0/5280.0,vec2(0.75,1.13)*uWind);
     vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
     gl_Position = clip.xyww;
   }
@@ -18,21 +29,26 @@ const skyVertex = /* glsl */`
 const skyFragment = /* glsl */`
   varying vec3 skyRay;
   uniform sampler2D uAlto;
-  uniform vec3 uSun, uCloudEye;
+  varying vec4 lowAndHigh;
+  varying vec2 middleDeck;
+  uniform vec3 uSun;
   uniform vec3 uWeather;
-  uniform float uDusk;
+  uniform float uDusk, uWinter;
   uniform vec2 uWind;
   uniform float uLoaded;
 
   // Explicit periodic derivatives keep a one-pixel seam from appearing at south.
-  vec3 strata(vec3 v) {
+  vec2 skyUV(vec3 v) {
     v = normalize(v);
-    vec2 uv = vec2(atan(v.x, -v.z) * 0.159154943 + 0.5,
-                   asin(clamp(v.y, 0.0, 1.0)) * 0.636619772);
-    vec2 dx = dFdx(uv), dy = dFdy(uv);
-    dx.x -= floor(dx.x + 0.5);
-    dy.x -= floor(dy.x + 0.5);
-    return textureGrad(uAlto, uv, dx, dy).rgb * uLoaded;
+    return vec2(atan(v.x, -v.z)*0.159154943+0.5,asin(clamp(v.y,0.,1.))*0.636619772);
+  }
+  vec2 periodic(vec2 delta) {
+    delta.x-=floor(delta.x+0.5);
+    return delta;
+  }
+  vec3 strata(vec3 v) {
+    vec2 uv=skyUV(v);
+    return textureGrad(uAlto,uv,periodic(dFdx(uv)),periodic(dFdy(uv))).rgb*uLoaded;
   }
 
   uniform float uCloudDetail;
@@ -81,18 +97,23 @@ const skyFragment = /* glsl */`
       + glow*(vec3(.33,.069,-.17)*air + vec3(.61,.103,-.09)*rim);
     light = mix(light,vec3(1.,.47,.13),uDusk);
     space = mix(space,dusk,uDusk);
+    // Clear winter air and low, warm directional scattering.
+    if (uWinter>0.) {
+      vec3 winter = vec3(.014,.079,.203) + vec3(.112,.288,.462)*air
+        + vec3(.555,.486,.385)*rim + lowMie*vec3(.076,.068,.053);
+      winter += warm*(vec3(.24,.066,.052)*belt + glow*vec3(.64,.162,.014));
+      space = mix(space,winter,uWinter*(.86-.12*warm));
+    }
+    space += vec3(.15,.083,.019)*lowMie*warm*(.41-.22*uDusk);
     // 0.53° sun: limb-darkened disc and distinct forward and aureole lobes.
     float aa = max(.00004,.55*fwidth(angle));
     float disc = 1.-smoothstep(.00465-aa,.00465+aa,angle);
     float limb = sqrt(max(0.,1.-angle*angle*46248.));
     space += light*(disc*(8.+6.*limb) + 1.12*exp(-angle*48.) + .37*exp(-angle*7.));
 
-    vec3 drift = vec3(uWind.x,0.0,uWind.y);
-    // Bound shear when the hiker crosses the entire 12 km map.
-    vec3 offsetEye = uCloudEye*inversesqrt(1.0+6.0*dot(uCloudEye,uCloudEye));
-    vec3 base = normalize(ray + h*(2.06*offsetEye + 1.62*drift));
-    vec3 highDeck = ray + h*(0.89*offsetEye + drift*vec3(1.34,0.0,0.61));
-    vec3 bank = ray + h*(1.35*offsetEye + drift*vec3(0.75,0.0,1.13));
+    vec3 base = normalize(vec3(lowAndHigh.x,skyRay.y,lowAndHigh.y));
+    vec3 highDeck = vec3(lowAndHigh.z,skyRay.y,lowAndHigh.w);
+    vec3 bank = vec3(middleDeck.x,skyRay.y,middleDeck.y);
     vec2 delta = vec2(0.0);
     float fiber = 0.0;
     if (uCloudDetail > 0.5) {
@@ -113,7 +134,8 @@ const skyFragment = /* glsl */`
     }
     base.xz += delta;
     base.y += delta.x*0.74;
-    vec2 cu = strata(base).rg;
+    vec2 cuUV = skyUV(base), cuDx = periodic(dFdx(cuUV)), cuDy = periodic(dFdy(cuUV));
+    vec2 cu = textureGrad(uAlto,cuUV,cuDx,cuDy).rg * uLoaded;
     float ice = strata(highDeck).b;
     vec2 farCu = strata(vec3(-bank.z,bank.y*1.98,bank.x)).rg;
     // Extinction across thin cirrus and a receding layer of broken clouds.
@@ -129,8 +151,10 @@ const skyFragment = /* glsl */`
 
     // A sunward optical-depth difference relights the baked extinction.
     vec3 reach = uSun - ray*mu;
-    float exposed = cu.r - strata(base+reach*0.039).r;
-    if (uCloudDetail>0.5) exposed = mix(exposed,cu.r-strata(base+reach*0.011).r,0.48);
+    vec2 forwardUV = periodic(skyUV(base+reach*0.039)-cuUV);
+    float rimDepth = textureGrad(uAlto,cuUV+forwardUV,cuDx,cuDy).r;
+    if (uCloudDetail>0.5) rimDepth = mix(rimDepth,textureGrad(uAlto,cuUV+0.28205*forwardUV,cuDx,cuDy).r,0.48);
+    float exposed = cu.r - rimDepth*uLoaded;
     float lit = clamp(1.47*cu.g-0.196*cu.r,0.0,cu.r);
     lit = mix(lit,0.40*cu.r+0.29*cu.g,morning*0.83);
     lit = clamp(lit*(1.0-0.33*glow-0.25*uDusk)+
@@ -138,7 +162,7 @@ const skyFragment = /* glsl */`
     float fringe = cu.r*(1.0-cu.r);
     vec3 body = shade*cu.r+bright*lit+
         light*(fringe*(0.39+2.24*glow)+max(exposed,0.0)*cu.r*(0.11+0.63*glow));
-    float clarity = (0.970-0.038*warm)*smoothstep(0.046,0.26,h);
+    float clarity = (0.960-0.053*warm-0.48*uWinter*(1.0-grey))*smoothstep(0.046,0.29,h);
     vec3 sky = space*(1.0-clarity*cu.r)+body*clarity;
     if (grey>0.0001) {
       vec3 layer = strata(vec3(highDeck.z,highDeck.y*1.24,-highDeck.x));
@@ -199,7 +223,7 @@ const aerial = /* glsl */`
   #endif
 `;
 
-export function createSky(THREE, scene, renderer) {
+export function createSky(THREE, scene, renderer, winter = {value:0}) {
   const vec = (x=0,y=0,z=0) => new THREE.Vector3(x,y,z);
   const dayDir = vec(-0.64,0.59,0.49).normalize();
   const sunsetDir = vec(-0.876,0.235,0.420).normalize();
@@ -266,10 +290,10 @@ export function createSky(THREE, scene, renderer) {
   noiseRG.magFilter = THREE.LinearFilter;
   noiseRG.minFilter = THREE.LinearMipmapLinearFilter;
   noiseRG.generateMipmaps = noiseRG.needsUpdate = true;
-  const cloudEye = vec(), wind = new THREE.Vector2();
+  const wind = new THREE.Vector2();
   const uniforms = {
     uCloudNoise:{value:noiseRG}, uCloudDetail:{value:1},
-    uDusk:{value:0}, uSun:{value:direction}, uWeather:{value:weather}, uCloudEye:{value:cloudEye},
+    uDusk:{value:0}, uSun:{value:direction}, uWeather:{value:weather}, uWinter:winter,
     uWind:{value:wind}, uAlto:{value:empty}, uLoaded:{value:0}, uElevation:{value:2330}
   };
   const vault = new THREE.Mesh(
@@ -414,7 +438,7 @@ export function createSky(THREE, scene, renderer) {
   const right = vec(), up = vec(), worldUp = vec(0,1,0);
   const eye = vec(-307,2330,1200);
   const prevWeather = vec(-1,-1,-1);
-  let duskGoal=0;
+  let duskGoal=0, lastSeason=-1;
   function setMood(name,instant=false) {
     duskGoal = name==='sunset' ? 1 : 0;
     goal.set(name==='golden'?1:duskGoal, name==='overcast'?1:0, name==='dawn'?1:0);
@@ -441,7 +465,8 @@ export function createSky(THREE, scene, renderer) {
     const old=uniforms.uDusk.value;
     const d=uniforms.uDusk.value=Math.min(gold,jump || Math.abs(old-duskGoal)<.0001
       ? duskGoal : duskGoal+(old-duskGoal)*Math.exp(-dt*3.1));
-    if (d!==old || !prevWeather.equals(weather)) {
+    if (d!==old || !prevWeather.equals(weather) || lastSeason!==winter.value) {
+      lastSeason=winter.value;
       prevWeather.copy(weather);
       // Take the short angular arc, but avoid a spurious noon elevation when
       // changing directly between east dawn and west golden hour.
@@ -456,6 +481,10 @@ export function createSky(THREE, scene, renderer) {
       up.crossVectors(direction,right);
       tint(sun.color,sunTint); tint(bounce.color,zenith); tint(bounce.groundColor,albedo);
       tint(fog.color,horizon);
+      const cold=lastSeason*(1-grey), amber=cold*warm;
+      sun.color.r*=1+.115*amber; sun.color.g*=1-.13*amber; sun.color.b*=1-.29*amber;
+      bounce.color.r*=1-.065*cold; bounce.color.b*=1+.05*cold;
+      bounce.groundColor.b*=1+.28*cold;
       sun.intensity = (3.14 + 0.24*gold - 0.54*d - 0.08*dawn) * (1-0.87*grey);
       bounce.intensity = 1.42 - 0.13*gold - 0.12*d - 0.08*dawn + 0.58*grey;
     }
@@ -473,9 +502,8 @@ export function createSky(THREE, scene, renderer) {
     target.addScaledVector(up,roundTo(target.dot(up),shadowTexel));
     target.addScaledVector(direction,roundTo(target.dot(direction),0.25));
     sun.position.copy(target).addScaledVector(direction,147);
-    cloudEye.set((eye.x+307)/6900,(2330-eye.y)/6900,(eye.z-1200)/6900);
     // The weather front evolves slowly; coordinates stay bounded on long hikes.
-    wind.set(-0.35*Math.sin(elapsed*0.0024),0.28*Math.sin(elapsed*0.00135));
+    wind.set(-0.31*Math.sin(elapsed*0.00152),0.26*Math.sin(elapsed*0.00108));
     if (loaded) uniforms.uLoaded.value = Math.min(1,uniforms.uLoaded.value+dt*1.85);
     if (sunsetMask.value!==empty) sunsetGain.value=Math.min(1,sunsetGain.value+dt*1.85);
     if (ridgeLoaded) ridgeGain.value = Math.min(1,ridgeGain.value+dt*1.85);

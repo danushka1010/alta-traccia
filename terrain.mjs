@@ -83,6 +83,7 @@ varying vec3 dolPos;
 varying vec3 dolN;
 varying vec3 dolBed;
 uniform float dolUltra;
+uniform float dolWinter;
 uniform sampler2D dolNoise;
 uniform sampler2D dolMeadow;
 uniform sampler2D dolTurfN;
@@ -103,11 +104,14 @@ const terrainShade=`
   vec3 gFine = texture2D(dolNoise,gGround*(1.0/4608.0)).rgb-.50;
   vec3 gSeed = texture2D(dolNoise,gGround*(1.0/440.0)).rgb-.50;
   float gPatch = gBroad.r+.58*gFine.g+.33*gSeed.r;
-  float gTrail = smoothstep(.34,.66,dolBed.y+.13*gSeed.g);
+  // The DEM's continuous tread mask falls off over 3 m on either side.
+  // Drift the verge without shifting the walkable surface or its centre line.
+  float gWalk = dolBed.y + .139*gSeed.g + .054*gSeed.b;
+  float gTrail = smoothstep(.315,.636,gWalk);
   float gAlpine = smoothstep(2245.0,2520.0,gP.y+103.0*gPatch);
   float gCover = (1.0-smoothstep(2350.0,2540.0,gP.y+167.0*gPatch))
     * smoothstep(.686,.913,gN.y+.115*gPatch);
-  float gBeach = dolBed.z;
+  float gBeach = smoothstep(.17,.82,dolBed.z + .22*gSeed.x + .116*gSeed.z);
   float gOblique = length(fwidth(gGround));
   float gMicro = 1.-smoothstep(.017,.20,gOblique);
   vec2 gM = mat2(.818,.575,-.575,.818)*gGround*1.17+gSeed.rg*.11;
@@ -150,7 +154,28 @@ const terrainShade=`
     float gForest = (1.-smoothstep(1810.,2200.,gP.y+82.*gPatch))*smoothstep(180.,720.,gDist);
     gGrassCol *= mix(vec3(1.),vec3(.38,.54,.60),gForest*smoothstep(-.32,.16,gBroad.g+.84*gFine.r+1.4*gSalt));
     gCol = mix(gGrit,gGrassCol,gTurf);
-    gCol *= 1.-.28*gBeach;
+    // Powder rubbed into the centre, angular pale chips at the margins.
+    // All stone, soil and moisture cues reuse the world-locked texture reads.
+    float gPacked=0., gRim=0.;
+    if(dolBed.y>.015){
+      float gWear=gWalk+.24*gFleck+.17*(gGrass.g-.50);
+      gPacked=smoothstep(.492,.83,gWear);
+      gRim=smoothstep(.195,.43,gWear)*(1.-smoothstep(.47,.707,gWear));
+      float gQuartz=smoothstep(-.047,.106,gRock.b-.735*gRock.r+.36*gFleck);
+      float gOchre=smoothstep(-.30,.27,gSeed.b+gFine.g*.61+gSalt*.43);
+      vec3 gClay=mix(vec3(.337,.237,.156),vec3(.441,.372,.284),gOchre);
+      gCol=mix(gCol,gClay*(1.+.70*gFleck+.47*gSalt),gPacked*(.77-.37*gQuartz));
+      gCol*=1.+gRim*(vec3(.65,.78,.87)*gQuartz-vec3(.31,.295,.271));
+    }
+    if(gBeach>.0){
+      // Damp waterline, a loose belt of washed gravel, then peat and sedge.
+      float gWet=1.-smoothstep(.095,.35,gP.y-1866.+.15*gSeed.g+.34*gFleck);
+      float gLime=smoothstep(.005,.168,gFleck+.51*(gRock.b-.698*gRock.r));
+      vec3 gBank=mix(vec3(.254,.175,.101),vec3(.425,.381,.313),gLime);
+      gBank*=1.+1.49*gFleck+.61*gSalt+.26*gSeed.z;
+      gBank*=mix(vec3(1.),vec3(.529,.577,.61),gWet);
+      gCol=mix(gCol,gBank,gBeach);
+    }
     // Irregular metre-scale patches plus fine grit on the Ultra preset.
     if(dolUltra>.5 && gMicro>.001){
       vec3 gGrain=texture2D(dolScree,gM+vec2(.21,.43)).rgb;
@@ -162,12 +187,15 @@ const terrainShade=`
       vec2 gSandN = texture2D(dolScreeN,gWalkUV).rg*2.-1.;
       gSandN = mat2(.896,-.444,.444,.896)*gSandN;
       vec2 gGrassN = texture2D(dolTurfN,gMeadowUV).rg*2.-1.;
+      // Flatten the compacted limestone and retain relief along its sides.
+      gSandN*=1.-.61*gPacked+.26*gRim;
       gNorm.xz = mix(gSandN,gGrassN,gTurf)*gNear*.71;
       if(dolUltra>.5 && gMicro>.001){
         vec2 gMicroN=texture2D(dolScreeN,gM+vec2(.21,.43)).rg*2.-1.;
         gNorm.xz+=mat2(.818,-.575,.575,.818)*gMicroN*gMicro*gNear*(.40-.27*gTurf);
       }
       float gSand = texture2D(dolScree,gWalkUV*3.32+vec2(.21,.51)).g-.50;
+      gCol*=1.+gNear*gPacked*gSand*.51;
       gCol *= (1.0+gNear*(gSand*.91-.04)*(.99-.61*gTurf));
     }
   }
@@ -229,6 +257,32 @@ const terrainShade=`
   float gSnow = smoothstep(2755.,3030.,gP.y+158.*gBroad.r+82.*gFine.x+29.*gSeed.y)
     *smoothstep(.58,.94,gN.y)*smoothstep(-.80,.28,gN.x-gN.z*.65);
   gCol=mix(gCol,vec3(.68,.73,.76),gSnow);
+  // First snow: the floor is still tawny grass, high north-facing
+  // shelves catch snow. Reuse stable, mipmapped world-space fields.
+  if(dolWinter>.0){
+    float wHigh=smoothstep(1820.,2510.,gP.y);
+    float wRime=gSeed.r+.34*gFine.g+.14*gBroad.r+.17*gSeed.b;
+    float wMass=wRime+.33*wHigh-.27*(1.-gN.y)-.23*gN.z+.069*gN.x;
+    float wGrain=clamp(gCol.g-.21,-.18,.34);
+    wMass+=.19*wGrain+.10*gNorm.y-.092*gTrail;
+    float wAA=min(.13,.45*fwidth(wMass));
+    float wFlat=smoothstep(.395,.885,gN.y+.26*gNorm.y+.11*gSeed.g);
+    float wCatch=wFlat*(1.-smoothstep(.08,.94,gBeach));
+    float wDust=smoothstep(.075-wAA,.24+wAA,wMass)*wCatch;
+    float wMelt=smoothstep(-.055-wAA,.115+wAA,wMass)*wCatch*(1.-wDust);
+    // Grass dries in place. The path stays exposed where boots have
+    // compacted it; melting edges reveal dark, wet earth and limestone.
+    float wLuma=dot(gCol,vec3(.26,.63,.11));
+    vec3 wStraw=mix(vec3(.99,.73,.56),vec3(1.32,.90,.47),.5+gFine.b);
+    vec3 wEarth=mix(gCol*vec3(1.055,1.012,.987),
+      wStraw*wLuma,clamp(1.12*gTurf*(1.-gWall),0.,1.));
+    wEarth*=1.-.33*wMelt;
+    vec3 wPowder=vec3(.718,.794,.867)*(1.+.090*gSeed.b+.066*gFine.r+.21*wGrain);
+    wPowder=mix(wPowder,vec3(.52,.56,.61),.56*gTrail);
+    float wCover=wDust*(1.-gTrail*.45);
+    gCol=mix(gCol,mix(wEarth,wPowder,wCover),dolWinter);
+    gNorm*=1.-.57*wCover*dolWinter;
+  }
   diffuseColor.rgb = max(vec3(.005),gCol*dolBed.x);
 `;
 const terrainNormal=`
@@ -236,7 +290,7 @@ const terrainNormal=`
   normal = normalize(mat3(viewMatrix)*(gN+gDeflect));
 `;
 
-async function makeMaterial(T){
+async function makeMaterial(T,winter,snowNoise){
   const m=new T.MeshLambertMaterial({color:0xc5baa5});
   if(typeof document==='undefined')return m;
   const names=['meadow','turf-n','scree','scree-n','dolostone','dolostone-n','strata','alpine'];
@@ -260,7 +314,8 @@ async function makeMaterial(T){
   grain.wrapS=grain.wrapT=T.RepeatWrapping;
   grain.minFilter=T.LinearMipmapLinearFilter;grain.magFilter=T.LinearFilter;
   grain.generateMipmaps=true;grain.needsUpdate=true;
-  textures.dolNoise={value:grain};
+  snowNoise.value=grain;
+  textures.dolNoise=snowNoise; textures.dolWinter=winter;
   m.onBeforeCompile=s=>{
     Object.assign(s.uniforms,textures);
     s.vertexShader='attribute vec3 bedrock; varying vec3 dolPos; varying vec3 dolN; varying vec3 dolBed;\n'+s.vertexShader
@@ -269,7 +324,7 @@ async function makeMaterial(T){
       .replace('#include <color_fragment>',terrainShade)
       .replace('#include <normal_fragment_maps>',terrainNormal);
   };
-  m.customProgramCacheKey=()=> 'dolomites-limestone-r6';
+  m.customProgramCacheKey=()=> 'dolomites-limestone-r7';
   m.userData.ultra=(mode,cap)=>{
     textures.dolUltra.value=mode==='ultra'?1:0;
     for(let i=0;i<list.length;i++){
@@ -376,7 +431,8 @@ function buildMesh(T,world,material){
         const nx=data[4*at]-127,nz=data[4*at+1]-127,ny=Math.max(0,127-Math.abs(nx)-Math.abs(nz)),s=32767/Math.sqrt(nx*nx+ny*ny+nz*nz);
         normals[o]=nx*s;normals[o+1]=ny*s;normals[o+2]=nz*s;
         fields[o]=data[4*at+2];fields[o+1]=data[4*at+3];
-        fields[o+2]=(Math.abs(x+2646)<180&&Math.abs(z-3115)<215)?255*clamp((1866.6-y)/.6,0,1):0;
+        fields[o+2]=(Math.abs(pos[o]+2646)<100&&Math.abs(pos[o+2]-3115)<165)
+          ?255*clamp((lakeY+.82-y)/.82,0,1):0;
       }
     }
     const geo=new T.BufferGeometry();
@@ -395,7 +451,8 @@ function buildMesh(T,world,material){
 }
 export async function createTerrain(THREE,scene){
   const url=new URL('./terrain-data.bin',import.meta.url);
-  const material=THREE&&scene?makeMaterial(THREE):null;
+  const winter={value:0},snowNoise={value:null};
+  const material=THREE&&scene?makeMaterial(THREE,winter,snowNoise):null;
   let buffer;
   if(url.protocol==='file:' && typeof process!=='undefined' && process.versions?.node){
     const bytes=await (await import('node:fs/promises')).readFile(url);
@@ -406,6 +463,8 @@ export async function createTerrain(THREE,scene){
     buffer=await res.arrayBuffer();
   }
   const world=decodeTerrain(buffer);
+  world.winter=winter;world.snowNoise=snowNoise;
+  world.setWinter=active=>{winter.value=active?1:0;};
   if(THREE && scene){world.group=buildMesh(THREE,world,await material);scene.add(world.group);}
   return world;
 }

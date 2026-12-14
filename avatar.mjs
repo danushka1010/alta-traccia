@@ -719,6 +719,8 @@ export async function createAvatar(T,scene){
       const l=legs[i],s=l.side;
       const u=(phase/TAU+i*.5+duty*.5+1)%1;
       const plant=u<duty;
+      const struck=plant&&l.printPlant===false&&grounded&&speed>.57&&!reset;
+      l.printPlant=plant&&grounded;
       const q=sat((u-duty)/(1-duty));
       const lift=plant?0:Math.pow(Math.sin(q*Math.PI),1.25);
       const travel=plant?.5-u/duty:smooth(q)-.5-(1-duty)/duty*q*(1-q)*(1-2*q);
@@ -739,6 +741,7 @@ export async function createAvatar(T,scene){
         px=cos*(wx-x)-sin*(wz-z);pz=sin*(wx-x)+cos*(wz-z);
         l.stance=true;
       }else l.stance=false;
+      if(struck)state.onFootContact?.(wx-.031*sin,wz-.031*cos,yaw-s*.058,s);
       const fore=terrain(wx-.142*sin,wz-.142*cos),rear=terrain(wx+.071*sin,wz+.071*cos);
       const right=terrain(wx+.061*cos,wz-.061*sin),left=terrain(wx-.061*cos,wz+.061*sin);
       const base=(right+left)*.50, pitch=clamp(Math.atan2(fore-rear,.213),-.62,.62);

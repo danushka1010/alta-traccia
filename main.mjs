@@ -1,13 +1,14 @@
 import * as THREE from './three.module.min.js';
-import {createTerrain} from './terrain.mjs?v=3';
-import {createEcology} from './ecology.mjs?v=4';
-import {createAvatar} from './avatar.mjs?v=3';
-import {createHike} from './hike.mjs?v=2';
-import {createSky} from './sky.mjs?v=4';
-import {createRoute,createAmbience} from './route.mjs?v=3';
+import {createTerrain} from './terrain.mjs?v=5';
+import {createEcology} from './ecology.mjs?v=5';
+import {createAvatar} from './avatar.mjs?v=5';
+import {createHike} from './hike.mjs?v=5';
+import {createSky} from './sky.mjs?v=5';
+import {createRoute,createAmbience} from './route.mjs?v=5';
 import {createMap} from './map.mjs';
-import {createLake} from './lake.mjs?v=4';
-import {estimateTerrainDistance,binocularFrame} from './optics.mjs?v=3';
+import {createLake} from './lake.mjs?v=5';
+import {createTracks} from './tracks.mjs?v=5';
+import {estimateTerrainDistance,binocularFrame} from './optics.mjs?v=5';
 
 const el=id=>document.getElementById(id);
 const set=(id,s)=>{const e=el(id);if(e.textContent!==s)e.textContent=s;};
@@ -17,7 +18,7 @@ const fmt=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1});
 const met=m=>m<1000?fmt.format(Math.round(m))+' м':fmt.format(m/1000)+' км';
 const game=el('game');
 const visited=new Set();
-let scene,camera,renderer,terrain,sky,hike,avatar,ecology,route,lake,map,sound;
+let scene,camera,renderer,terrain,sky,hike,avatar,ecology,route,lake,map,sound,tracks;
 const requestedQuality=new URLSearchParams(location.search).get('quality');
 let savedQuality=0;
 try{const v=Number(localStorage.getItem('alta-quality-v3'));if(Number.isInteger(v)&&v>=0&&v<=3)savedQuality=v;}catch{}
@@ -26,8 +27,10 @@ let entered=false, modal='', muted=false, photo=false, spot='trail', quality=ini
 let toastTimer=0, last=0, uiAt=0, ecoAt=0, qualityTime=0, frames=0, frameSum=0, fps=60, autoDpr=1, glLost=false, software=false, lastRender=-1000, autoLite=false;
 const moods=[['day','День'],['golden','Золотой час'],['overcast','Пасмурно'],['dawn','Рассвет'],['sunset','Закат']];
 const lightParam=new URLSearchParams(location.search).get('light');
+let winter=new URLSearchParams(location.search).get('season')==='winter';
 let manualLight=moods.some(v=>v[0]===lightParam);
 if(manualLight)mood=moods.findIndex(v=>v[0]===lightParam);
+else if(winter)mood=4;
 const qnames=['авто','высокая','легче','ультра'];
 let fpsUi=false, fpsUiAt=0, fpsUiCount=0, fpsUiSum=0, pendingResize=false;
 const bearings=['С','СВ','В','ЮВ','Ю','ЮЗ','З','СЗ'];
@@ -99,7 +102,7 @@ async function boot(){
   set('load','Загружаю данные высот и известняковые склоны…');
   terrain=await createTerrain(THREE,scene);
   terrain.waypoints=waypoints();
-  sky=await createSky(THREE,scene,renderer);
+  sky=await createSky(THREE,scene,renderer,terrain.winter);
   lake=createLake(THREE,scene,terrain,renderer,()=>sky.sun);
   terrain.lakeStart=lake?.start;
   route=createRoute(THREE,scene,terrain,modeGraphics());
@@ -112,7 +115,8 @@ async function boot(){
   map=createMap(terrain,lake);sound=createAmbience(terrain);
   if(terrain.credit)el('credits-text').textContent='Авторская реконструкция, не для навигации. '+terrain.credit;
   if(sky.bindHaze){for(const g of [terrain.group,ecology.group,route.group]) if(g)sky.bindHaze(g);}
-  fillDestinations();setMood(true);configureMenuCamera();
+  tracks=createTracks(THREE,scene,terrain);hikerPose.onFootContact=tracks.place;
+  fillDestinations();setSeason(winter,false);setMood(true);configureMenuCamera();
   if(terrain.update)terrain.update(terrain.start.x,terrain.start.z);
   ecology.update(terrain.start.x,terrain.start.z,0);route.update(terrain.start.x,terrain.start.z,0);
   avatar.group.visible=false;
@@ -176,9 +180,9 @@ function notify(s,ms=2800){
 }
 function start(x,z,kind){
   if(!hike)return;
-  if(kind&&kind!==spot){spot=kind;if(!manualLight){mood=kind==='lake'?1:0;setMood();}}
+  if(kind&&kind!==spot){spot=kind;if(!manualLight){mood=winter?4:kind==='lake'?1:0;setMood();}}
   if(!entered){entered=true;show('menu',false);show('hud',true);avatar.group.visible=true;visited.add(0);}
-  if(Number.isFinite(x)&&Number.isFinite(z)){hike.setBinocular?.(false);hike.reset(x,z);tileX=tileZ=Infinity;}
+  if(Number.isFinite(x)&&Number.isFinite(z)){hike.setBinocular?.(false);hike.reset(x,z);tracks?.resetContact();tileX=tileZ=Infinity;}
   if(spot==='lake'&&Number.isFinite(x)&&Number.isFinite(z)&&lake){
     const vx=lake.center.x-x,vz=lake.center.z-z;
     hike.setLook?.(Math.atan2(-vx,-vz),-.012,true);
@@ -204,6 +208,26 @@ function setMood(instant=false){
   const [name,label]=moods[mood];
   sky?.setMood?.(name,instant);lake?.setMood?.(name,instant);ecology?.setWeather?.(name,instant);
   set('lightbtn',label);el('admin-weather').value=String(mood);
+  if(manualLight&&!instant){
+    const url=new URL(location.href);url.searchParams.set('light',name);
+    history.replaceState(history.state,'',url);
+  }
+}
+function setSeason(value,announce=true){
+  winter=!!value;
+  terrain?.setWinter?.(winter);
+  ecology?.setWinter?.(winter);
+  route?.setWinter?.(winter);
+  sky?.setWinter?.(winter);
+  tracks?.setWinter(winter);
+  el('admin-season').value=winter?'winter':'summer';
+  if(announce){
+    const url=new URL(location.href);
+    if(winter)url.searchParams.set('season','winter');else url.searchParams.delete('season');
+    history.replaceState(history.state,'',url);
+    if(!manualLight){mood=winter?4:spot==='lake'?1:0;setMood();}
+    notify(winter?'Зима · снег на тропах':'Лето · альпийские луга');
+  }
 }
 function cycleMood(){manualLight=true;mood=(mood+1)%moods.length;setMood();notify(moods[mood][1]);}
 function openPanel(kind){
@@ -261,6 +285,7 @@ function tick(time){
     camera.position.copy(initCam).add(ahead.set(Math.sin(t)*17,Math.sin(t*.57)*5,Math.cos(t)*12));
     camera.lookAt(initLook);
   } else if(!modal){
+    tracks.update(time*.001);
     hike.update(dt);
     const state=hike.state;
     Object.assign(hikerPose,state);hikerPose.firstPerson=state.renderFirstPerson??state.firstPerson;
@@ -279,7 +304,7 @@ function tick(time){
       terrain.update?.(x,z);ecology.update(x,z,dt);route.update(x,z,dt,power);
     }
   }
-  ecology.animate?.(time*.001);route.animate?.(time*.001);sky.update((!entered||modal)?Math.min(.2,software?.23:.058):dt,camera.position);lake?.update?.(time*.001,camera,hike.state.binocular);renderer.render(scene,camera);
+  ecology.animate?.(time*.001,entered?hike.state.x:terrain.start.x,entered?hike.state.z:terrain.start.z);route.animate?.(time*.001);sky.update((!entered||modal)?Math.min(.2,software?.23:.058):dt,camera.position);lake?.update?.(time*.001,camera,hike.state.binocular);renderer.render(scene,camera);
   if(entered&&!modal&&fpsUi&&raw>0&&raw<2){
     if(!fpsUiAt)fpsUiAt=time;
     fpsUiCount++;fpsUiSum+=raw;
@@ -314,6 +339,7 @@ el('quality').addEventListener('click',()=>changeQuality((quality+1)%4));
 el('adminbtn').addEventListener('click',()=>openPanel('admin'));
 el('admin-graphics').addEventListener('change',e=>changeQuality(Number(e.target.value)));
 el('admin-weather').addEventListener('change',e=>{const selected=Number(e.target.value);if(moods[selected]){manualLight=true;mood=selected;setMood();}});
+el('admin-season').addEventListener('change',e=>setSeason(e.target.value==='winter'));
 el('admin-fps').addEventListener('click',toggleFps);
 el('photo-exit').addEventListener('click',()=>{if(photo)togglePhoto();});
 el('admin-photo').addEventListener('click',()=>{closePanel(false);togglePhoto();});

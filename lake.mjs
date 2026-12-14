@@ -55,9 +55,9 @@ const shader={
       float detail=shoreStone(p*5.6)*.63+shoreStone(p*16.3)*.37;
       float detailWeight=1.-smoothstep(.11,.67,length(fwidth(p)));
       vec3 nearColor=mix(vec3(.153,.143,.110),vec3(.30,.265,.165),detail*detailWeight+.38*(1.-detailWeight));
-      vec3 poolColor=vec3(.025,.116,.108);
+      vec3 poolColor=vec3(.020,.150,.131);
       vec3 bottom=mix(nearColor,poolColor,smoothstep(.018,.42,depth));
-      bottom=mix(bottom,vec3(.013,.066,.079),smoothstep(.28,1.,depth));
+      bottom=mix(bottom,vec3(.009,.070,.092),smoothstep(.28,1.,depth));
       float sparkle=.77+.23*pow(.5+.5*sin(phase*.88+sin(phase2*.73))*cos(phase3*.77),2.);
       bottom*=mix(1.,sparkle,.30+.53*shore*detailWeight);
       bottom*=mix(1.,.84,mood);
@@ -119,14 +119,56 @@ export function createLake(THREE,scene,terrain,renderer,readSun){
     horizon[i]=Math.atan(maxSlope);
   }
   let targetWind=1,targetMood=0;
+  let lastMirrorTime=-Infinity;
   scene.add(water);
   const superRender=water.onBeforeRender.bind(water), lastCam=new THREE.Vector3(Infinity,Infinity,Infinity), lastRot=new THREE.Quaternion();
-  let enabled=true,ultra=false,frame=0,lastFrame=-1,lastFov=-1,width=480,height=380;
+  const projectLake=new THREE.Matrix4();
+  // Clip homogeneous shore coordinates before perspective division. One
+  // temporary polygon per pass, with storage reused every frame. The rendered
+  // lake has an inner island, which can only reduce this conservative bound.
+  const ringA=Array.from({length:outer.length*8},()=>new THREE.Vector4());
+  const ringB=ringA.map(()=>new THREE.Vector4());
+  const planes=[v=>1.002*v.w+v.z,v=>1.006*v.w+v.x,v=>1.006*v.w-v.x,v=>1.006*v.w+v.y,v=>1.006*v.w-v.y];
+  function mirrorScissor(camera){
+    projectLake.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+    let points=outer.length,src=ringA,dst=ringB;
+    for(let i=0;i<points;i++)src[i].set(outer[i][0],water.position.y,outer[i][1],1).applyMatrix4(projectLake);
+    for(const plane of planes){
+      let k=0,a=src[points-1],da=plane(a);
+      for(let i=0;i<points;i++){
+        const b=src[i],db=plane(b);
+        if((da>=0)!==(db>=0))dst[k++].copy(a).lerp(b,da/(da-db));
+        if(db>=0)dst[k++].copy(b);
+        a=b;da=db;
+      }
+      if(!k)return false;
+      const swap=src;src=dst;dst=swap;points=k;
+    }
+    let minX=1,minY=1,maxX=-1,maxY=-1;
+    for(let i=0;i<points;i++){
+      const v=src[i],x=-v.x/v.w,y=v.y/v.w; // Reflection reverses screen X.
+      minX=Math.min(minX,x);maxX=Math.max(maxX,x);
+      minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+    }
+    const target=water.getRenderTarget();
+    const x0=Math.max(0,Math.min(width-1,Math.floor((minX*.5+.5)*width)-18));
+    const y0=Math.max(0,Math.min(height-1,Math.floor((minY*.5+.5)*height)-18));
+    const x1=Math.min(width,Math.max(x0+1,Math.ceil((maxX*.5+.5)*width)+18));
+    const y1=Math.min(height,Math.max(y0+1,Math.ceil((maxY*.5+.5)*height)+18));
+    target.scissor.set(x0,y0,x1-x0,y1-y0);target.scissorTest=(x1-x0)*(y1-y0)<width*height*.98;
+    return true;
+  }
+  let enabled=true,ultra=false,frame=0,lastFrame=-1,lastFov=-1,lastAspect=-1,width=480,height=380;
   water.onBeforeRender=(r,s,c,...args)=>{
     if(!enabled||!water.visible)return;
-    const refresh=lastFrame<0||c.position.distanceToSquared(lastCam)>9||Math.abs(c.quaternion.dot(lastRot))<.9994||Math.abs(c.fov-lastFov)>.06||frame-lastFrame>2;
-    if(!refresh)return;
-    lastFrame=frame;lastFov=c.fov;lastCam.copy(c.position);lastRot.copy(c.quaternion);superRender(r,s,c,...args);
+    // Keep the planar image and view matrix in sync while walking or turning.
+    // A still camera need not run a second scene pass at the display refresh rate.
+    const moved=c.position.distanceToSquared(lastCam)>1e-8||1-Math.abs(c.quaternion.dot(lastRot))>1e-9||Math.abs(c.fov-lastFov)>.001||c.aspect!==lastAspect;
+    if(lastFrame>=0&&lastFrame===frame)return;
+    if(lastFrame>=0&&!moved&&u.time.value-lastMirrorTime<.10)return;
+    if(!mirrorScissor(c))return;
+    lastFrame=frame;lastMirrorTime=u.time.value;lastFov=c.fov;lastAspect=c.aspect;lastCam.copy(c.position);lastRot.copy(c.quaternion);
+    superRender(r,s,c,...args);
   };
   terrain.isWater=inLake;terrain.waterLevel=(x,z)=>inLake(x,z)?lakeY:null;
   // Choose a dry, gently graded shoreline point from an arc along the NW bank.

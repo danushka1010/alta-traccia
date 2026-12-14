@@ -55,3 +55,8 @@ body.photo #fps-indicator{display:none}
 #photo-exit:hover { background:#263839; }
 #photo-exit kbd{ display:inline-block; margin-left:6px; padding:2px 5px; font:600 .66rem var(--ui); background:#ffffff17; border:1px solid #eacfa953; border-radius:4px; }
 @media(pointer:coarse){#photo-exit{min-height:44px}#photo-exit kbd{display:none}}
+
+/* Three environment settings on desktop; a balanced mobile stack. */
+.admin-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:580px){.admin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.admin-grid .admin-tile:last-child{grid-column:1/-1}}
+@media(max-width:365px){.admin-grid{grid-template-columns:minmax(0,1fr)}}
