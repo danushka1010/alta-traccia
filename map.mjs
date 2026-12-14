@@ -1,7 +1,9 @@
 export function createMap(terrain, lake) {
   let base=null;
   const B=terrain.bounds;
-  const x0=Math.max(B.minX,-3600),x1=Math.min(B.maxX,2200),z0=Math.max(B.minZ,-2750),z1=Math.min(B.maxZ,3860);
+  const seasonal=!!terrain.region;
+  const x0=Math.max(B.minX,seasonal?-520:-3600),x1=Math.min(B.maxX,seasonal?590:2200),
+    z0=Math.max(B.minZ,seasonal?-580:-2750),z1=Math.min(B.maxZ,seasonal?480:3860);
   const worldW=x1-x0,worldH=z1-z0;
   const palette=[[156,174,141],[196,200,162],[223,212,175],[235,223,199]];
   const clamp=(a,l,h)=>Math.max(l,Math.min(h,a));
@@ -28,7 +30,7 @@ export function createMap(terrain, lake) {
     ctx.fillStyle='#17292a';ctx.fillRect(0,0,w,h);ctx.imageSmoothingEnabled=true;ctx.drawImage(base,dx,dz,k*worldW,k*worldH);
     const trail=terrain.trail||terrain.route||terrain.waypoints||[];
     if(trail?.length>1){ctx.beginPath();trail.forEach((p,i)=>ctx[i?'lineTo':'moveTo'](X(p.x),Z(p.z)));ctx.lineWidth=6;ctx.strokeStyle='#f3e2c6';ctx.stroke();ctx.lineWidth=3;ctx.strokeStyle='#a64b2b';ctx.stroke();}
-    const pts=[...(terrain.waypoints||[])];if(lake)pts.push({...lake.start,name:'Озеро Анторно',lake:true});
+    const pts=[...(terrain.waypoints||[])];if(lake)pts.push({...lake.start,name:lake.name||'Озеро Анторно',lake:true});
     for(let i=0;i<pts.length;i++){
       const p=pts[i],x=X(p.x),z=Z(p.z),short=p.short||p.name;
       if(!Number.isFinite(x)||!Number.isFinite(z))continue;
@@ -41,7 +43,7 @@ export function createMap(terrain, lake) {
       const x=clamp(X(state.x),dx+8,w-dx-8),y=clamp(Z(state.z),dz+8,h-dz-8);
       ctx.save();ctx.translate(x,y);ctx.rotate(-(state.viewYaw??state.yaw??0));ctx.beginPath();ctx.moveTo(0,-13);ctx.lineTo(8,7);ctx.lineTo(0,4);ctx.lineTo(-8,7);ctx.closePath();ctx.fillStyle='#165e78';ctx.fill();ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.stroke();ctx.restore();
     }
-    const bx=dx+13, bz=h-dz-19;ctx.strokeStyle='#26392c';ctx.beginPath();ctx.moveTo(bx,bz);ctx.lineTo(bx+1000*k,bz);ctx.stroke();ctx.font='600 11px system-ui';ctx.textAlign='left';ctx.fillStyle='#26392c';ctx.fillText('1 км',bx,bz-6);
+    const length=seasonal?200:1000;const bx=dx+13, bz=h-dz-19;ctx.strokeStyle='#26392c';ctx.beginPath();ctx.moveTo(bx,bz);ctx.lineTo(bx+length*k,bz);ctx.stroke();ctx.font='600 11px system-ui';ctx.textAlign='left';ctx.fillStyle='#26392c';ctx.fillText(seasonal?'200 м':'1 км',bx,bz-6);
   }
   return {draw};
 }

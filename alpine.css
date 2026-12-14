@@ -60,3 +60,8 @@ body.photo #fps-indicator{display:none}
 .admin-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
 @media(max-width:580px){.admin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.admin-grid .admin-tile:last-child{grid-column:1/-1}}
 @media(max-width:365px){.admin-grid{grid-template-columns:minmax(0,1fr)}}
+
+#flight-status{position:absolute;top:max(59px,calc(env(safe-area-inset-top) + 56px));left:50%;transform:translateX(-50%);max-width:90vw;text-align:center;white-space:nowrap;padding:7px 11px;border:1px solid #e4cea16b;border-radius:8px;color:#ffedba;background:#152d2be8;font-size:.73rem;font-weight:700}
+#flight-touch{position:absolute;right:17px;bottom:90px;display:grid;gap:9px;pointer-events:auto}
+#flight-touch button{width:52px;min-height:48px;background:#18322c;border:1px solid #f0dbad7f;color:#fff2c6;touch-action:none;font-size:1.28rem}
+body.scoping #flight-status{display:none}

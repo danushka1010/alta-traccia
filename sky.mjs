@@ -88,6 +88,18 @@ const skyFragment = /* glsl */`
         lowMie * vec3(0.097,0.042,0.011);
     // Gentle anti-solar rosy belt above the horizon on early walks.
     sunrise += vec3(0.084,0.022,0.031)*exp(-abs(h-0.095)*15.0)*max(0.0,-mu);
+    #ifdef LIMIDES_BASIN
+      // Clear, dry high-altitude blue; a more humid layer lies lower
+      // in the valley. All contributions are scene-linear, pre-ACES.
+      float eastMist = glow * exp(-h*3.55);
+      day = vec3(.011,.081,.402) + air*vec3(.088,.265,.679)
+        + rim*vec3(.584,.596,.495) + rayleigh*vec3(.016,.032,.094)
+        + lowMie*vec3(.079,.086,.077) + eastMist*vec3(.174,.175,.165);
+      sunrise = vec3(.038,.087,.229) + air*vec3(.223,.230,.301)
+        + rim*vec3(.564,.306,.124) + glow*vec3(.356,.174,.041)
+        + lowMie*vec3(.112,.062,.018) + eastMist*vec3(.255,.09,.011)
+        + vec3(.106,.038,.038)*exp(-abs(h-.109)*12.)*max(0.,-mu);
+    #endif
     vec3 space = day*(1.0-warm) + evening*uWeather.x + sunrise*morning;
     vec3 light = mix(vec3(1.00,0.94,0.82),vec3(1.0,0.62,0.27),warm);
     // The anti-solar afterglow is rose; only the western aerosol lobe goes amber.
@@ -111,7 +123,16 @@ const skyFragment = /* glsl */`
     float limb = sqrt(max(0.,1.-angle*angle*46248.));
     space += light*(disc*(8.+6.*limb) + 1.12*exp(-angle*48.) + .37*exp(-angle*7.));
 
-    vec3 base = normalize(vec3(lowAndHigh.x,skyRay.y,lowAndHigh.y));
+    #ifdef LIMIDES_BASIN
+      float goldWash = (morning + .58*(uWeather.x-uDusk))*(1.-grey);
+      space += goldWash*vec3(1.,.568,.167)*(
+        2.35*exp(-angle*28.) + .755*exp(-angle*5.8) + .73*eastMist);
+      // A higher, more broken deck exposes the ridge. Keep the cloud
+      // field fixed in world space and the original deep overcast.
+      vec3 base = normalize(vec3(lowAndHigh.x,skyRay.y*mix(.605,1.,grey),lowAndHigh.y));
+    #else
+      vec3 base = normalize(vec3(lowAndHigh.x,skyRay.y,lowAndHigh.y));
+    #endif
     vec3 highDeck = vec3(lowAndHigh.z,skyRay.y,lowAndHigh.w);
     vec3 bank = vec3(middleDeck.x,skyRay.y,middleDeck.y);
     vec2 delta = vec2(0.0);
@@ -146,6 +167,9 @@ const skyFragment = /* glsl */`
     vec3 veil = bright*(0.80+glow*0.44)+shade;
     space = mix(space,veil,ice*(0.12+0.11*warm));
     float distant = 0.48*smoothstep(0.043,0.24,h)*(1.0-smoothstep(0.30,0.60,h));
+    #ifdef LIMIDES_BASIN
+      distant *= mix(.49,1.,grey);
+    #endif
     space = space*(1.0-farCu.r*distant)+(shade*farCu.r+
             bright*(0.77*farCu.g+0.19*farCu.r))*distant;
 
@@ -163,6 +187,9 @@ const skyFragment = /* glsl */`
     vec3 body = shade*cu.r+bright*lit+
         light*(fringe*(0.39+2.24*glow)+max(exposed,0.0)*cu.r*(0.11+0.63*glow));
     float clarity = (0.960-0.053*warm-0.48*uWinter*(1.0-grey))*smoothstep(0.046,0.29,h);
+    #ifdef LIMIDES_BASIN
+      clarity *= mix((.74+.16*smoothstep(.37,.96,cu.r))*(1.-.50*goldWash*glow),1.,grey);
+    #endif
     vec3 sky = space*(1.0-clarity*cu.r)+body*clarity;
     if (grey>0.0001) {
       vec3 layer = strata(vec3(highDeck.z,highDeck.y*1.24,-highDeck.x));
@@ -212,6 +239,18 @@ const aerial = /* glsl */`
       // Cool shadows in side valleys; single-scattered light near the western pass.
       alBlue = mix(alBlue,vec3(.197,.219,.415),uDusk);
       alDust = mix(alDust,mix(vec3(.456,.308,.344),vec3(1.31,.56,.155),alForward),uDusk);
+      #ifdef LIMIDES_BASIN
+        // Cool stone shoulders stay legible across the 3.6 km gap;
+        // dawn lights the low mist where the sun cuts across the lake.
+        float alBeam = alForward*alForward*alDawn;
+        float alFade = exp(-max(0.,alMid-2170.)*.0036);
+        alMolecular *= .84;
+        alAerosol *= .72+.36*alWarm;
+        alLowHumidity += .19*alBeam*alFade*smoothstep(56.,620.,alRange);
+        alBlue = mix(vec3(.169,.337,.591),vec3(.282,.320,.484),alWarm);
+        alDust = mix(vec3(.552,.664,.813),vec3(.693,.478,.398),alWarm);
+        alDust = mix(alDust,mix(vec3(.95,.967,1.),vec3(1.62,.914,.303),alWarm),alForward);
+      #endif
       vec3 alRayBeta = vec3(0.69,0.93,1.39) * alMolecular;
       vec3 alMieBeta = vec3(1.0,0.965,0.895) * (alAerosol+alLowHumidity);
       vec3 alBeta = alRayBeta + alMieBeta;
@@ -223,11 +262,18 @@ const aerial = /* glsl */`
   #endif
 `;
 
-export function createSky(THREE, scene, renderer, winter = {value:0}) {
+export function createSky(THREE, scene, renderer, winter = {value:0}, region) {
+  const limides = region?.id === 'limides';
   const vec = (x=0,y=0,z=0) => new THREE.Vector3(x,y,z);
-  const dayDir = vec(-0.64,0.59,0.49).normalize();
-  const sunsetDir = vec(-0.876,0.235,0.420).normalize();
-  const sunriseDir = vec(0.889,0.143,-0.435).normalize();
+  // Bearings in the Limides metre frame: the ledge on Tofana catches
+  // the SE key; the first light clears the eastern gap to its right.
+  const solar=(a,e)=>{
+    const r=Math.PI/180;
+    return vec(Math.sin(a*r)*Math.cos(e*r),Math.sin(e*r),-Math.cos(a*r)*Math.cos(e*r));
+  };
+  const dayDir = limides ? solar(139,45.5) : vec(-0.64,0.59,0.49).normalize();
+  const sunsetDir = limides ? solar(103,14.4) : vec(-0.876,0.235,0.420).normalize();
+  const sunriseDir = limides ? solar(66,8.3) : vec(0.889,0.143,-0.435).normalize();
   const direction = dayDir.clone(), weather = vec(), goal = weather.clone();
   const sun = new THREE.DirectionalLight(0xfff1df,2.95);
   const bounce = new THREE.HemisphereLight(0xd6eaff,0xd3ba9c,1.5);
@@ -300,6 +346,7 @@ export function createSky(THREE, scene, renderer, winter = {value:0}) {
     new THREE.BoxGeometry(2,2,2),
     new THREE.ShaderMaterial({
       uniforms, vertexShader:skyVertex, fragmentShader:skyFragment,
+      ...(limides ? {defines:{LIMIDES_BASIN:1}} : {}),
       side:THREE.BackSide, fog:false, depthWrite:false, depthTest:true,
       depthFunc:THREE.LessEqualDepth, toneMapped:true
     })
@@ -337,8 +384,16 @@ export function createSky(THREE, scene, renderer, winter = {value:0}) {
         if (mask === ridgeMask) ridgeLoaded=true;
       },undefined,()=>{});
     }
-    loadRidge('./ridge-light.webp',ridgeMask);
-    loadRidge('./ridge-sunset.webp',sunsetMask);
+    // Never project the Tre Cime shadow field onto a different basin.
+    if (!limides) {
+      loadRidge('./ridge-light.webp',ridgeMask);
+      loadRidge('./ridge-sunset.webp',sunsetMask);
+    } else {
+      // Copernicus DEM / Limides, +/-6144 m, 24 m pitch. Three presampled
+      // bearings and a separate dusk pass preserve the valley's alpenglow.
+      loadRidge('./limides-light.webp',ridgeMask);
+      loadRidge('./limides-sunset.webp',sunsetMask);
+    }
   }
 
   // Let local contact shadows merge into the large-scale shaded relief. A
@@ -400,10 +455,11 @@ export function createSky(THREE, scene, renderer, winter = {value:0}) {
         patched.add(material);
         const previous = material.onBeforeCompile;
         const oldKey = material.customProgramCacheKey;
+        const suffix=limides ? ':limides-basin-1' : ':alpine-haze-4';
         const defaultKey = oldKey === THREE.Material.prototype.customProgramCacheKey
-          ? previous.toString() + ':alpine-haze-4' : null;
+          ? previous.toString() + suffix : null;
         material.customProgramCacheKey = function() {
-          return defaultKey ?? (oldKey.call(this) + ':alpine-haze-4');
+          return defaultKey ?? (oldKey.call(this) + suffix);
         };
         material.onBeforeCompile = function(shader, gl) {
           previous.call(this,shader,gl);
@@ -419,7 +475,7 @@ export function createSky(THREE, scene, renderer, winter = {value:0}) {
           shader.uniforms.uSunsetGain = sunsetGain;
           shader.vertexShader = 'varying vec3 vAlpineRay;\n' + shader.vertexShader.replace(
             '#include <fog_vertex>', '#include <fog_vertex>\n vAlpineRay = mvPosition.xyz * mat3(viewMatrix);');
-          shader.fragmentShader = 'varying vec3 vAlpineRay;\nuniform vec3 uAlpineSun;\nuniform float uDusk;\nuniform vec3 uAlpineWeather;\nuniform float uAlpineElevation;\nuniform sampler2D uRidgeLight;\nuniform float uRidgeGain;\nuniform sampler2D uSunsetMask;\nuniform float uSunsetGain;\n'
+          shader.fragmentShader = (limides?'#define LIMIDES_BASIN 1\n':'') + 'varying vec3 vAlpineRay;\nuniform vec3 uAlpineSun;\nuniform float uDusk;\nuniform vec3 uAlpineWeather;\nuniform float uAlpineElevation;\nuniform sampler2D uRidgeLight;\nuniform float uRidgeGain;\nuniform sampler2D uSunsetMask;\nuniform float uSunsetGain;\n'
             + shader.fragmentShader.replace('#include <tonemapping_fragment>', aerial+'\n#include <tonemapping_fragment>')
               .replace('#include <fog_fragment>', '#if !defined(FOG_EXP2)\n#include <fog_fragment>\n#endif')
               .replace('#include <shadowmap_pars_fragment>', shadowChunk)
@@ -431,9 +487,9 @@ export function createSky(THREE, scene, renderer, winter = {value:0}) {
   }
 
   const gradient = (...colors)=>colors.map(color=>new THREE.Color(color));
-  const sunTint = gradient(0xfff1df,0xffc891,0xe6edff,0xffc584,0xff9f59);
-  const zenith = gradient(0xd6eaff,0xcbdcff,0xe1ebfd,0xc5d3ff,0xb6c9fb);
-  const albedo = gradient(0xd3ba9c,0xd9b08f,0xb2ac9e,0xd1ae93,0xc0998f);
+  const sunTint = limides?gradient(0xfff5e6,0xffc680,0xe6edff,0xffbd74,0xff9851):gradient(0xfff1df,0xffc891,0xe6edff,0xffc584,0xff9f59);
+  const zenith = limides?gradient(0xd0e5ff,0xc8dbff,0xe1ebfd,0xd1dbff,0xbfdbff):gradient(0xd6eaff,0xcbdcff,0xe1ebfd,0xc5d3ff,0xb6c9fb);
+  const albedo = limides?gradient(0xd5b997,0xe5b58c,0xb2ac9e,0xe1a578,0xc89978):gradient(0xd3ba9c,0xd9b08f,0xb2ac9e,0xd1ae93,0xc0998f);
   const horizon = gradient(0xcddbed,0xe0cbc1,0xc1c9d2,0xd8ced0,0xc89c92);
   const right = vec(), up = vec(), worldUp = vec(0,1,0);
   const eye = vec(-307,2330,1200);
@@ -472,9 +528,9 @@ export function createSky(THREE, scene, renderer, winter = {value:0}) {
       // changing directly between east dawn and west golden hour.
       const azDay = Math.atan2(dayDir.x,-dayDir.z);
       const azGold = Math.atan2(sunsetDir.x,-sunsetDir.z);
-      const azDawn = Math.atan2(sunriseDir.x,-sunriseDir.z) - Math.PI*2;
-      const az = azDay*(1-warm) + azGold*(gold-d) + azDawn*dawn - d*95*Math.PI/180;
-      const elevation = Math.asin(dayDir.y)*(1-warm) + Math.asin(sunsetDir.y)*(gold-d) + Math.asin(sunriseDir.y)*dawn + d*3.7*Math.PI/180;
+      const azDawn = Math.atan2(sunriseDir.x,-sunriseDir.z) - (limides?0:Math.PI*2);
+      const az = azDay*(1-warm) + azGold*(gold-d) + azDawn*dawn + d*(limides?255:-95)*Math.PI/180;
+      const elevation = Math.asin(dayDir.y)*(1-warm) + Math.asin(sunsetDir.y)*(gold-d) + Math.asin(sunriseDir.y)*dawn + d*(limides?6.3:3.7)*Math.PI/180;
       const ground = Math.cos(elevation);
       direction.set(Math.sin(az)*ground,Math.sin(elevation),-Math.cos(az)*ground);
       right.crossVectors(worldUp,direction).normalize();
@@ -487,6 +543,10 @@ export function createSky(THREE, scene, renderer, winter = {value:0}) {
       bounce.groundColor.b*=1+.28*cold;
       sun.intensity = (3.14 + 0.24*gold - 0.54*d - 0.08*dawn) * (1-0.87*grey);
       bounce.intensity = 1.42 - 0.13*gold - 0.12*d - 0.08*dawn + 0.58*grey;
+      if (limides) {
+        sun.intensity *= 1.065 + .18*d + .126*dawn;
+        bounce.intensity *= 1.03-.079*d;
+      }
     }
     uniforms.uCloudDetail.value = shadowQuality==='low'?0:shadowQuality==='ultra'?2:1;
     uniforms.uElevation.value = eye.y;

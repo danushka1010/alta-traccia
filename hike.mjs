@@ -9,6 +9,7 @@ const angle=x=>Math.atan2(Math.sin(x),Math.cos(x));
 const smooth=t=>(t=clamp(t,0,1),t*t*(3-2*t));
 const controls=new Set(['KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight','KeyC','Space',
   'ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
+const flightKeys=new Set(['ControlLeft','ControlRight','KeyQ']);
 
 export function createHike(THREE, camera, terrain, canvas) {
   const doc=canvas.ownerDocument||document, win=doc.defaultView||window;
@@ -25,10 +26,12 @@ export function createHike(THREE, camera, terrain, canvas) {
   const cameraFloor=(x,z)=>Math.max(h(x,z),water(x,z));
   const state={x:0,y:0,z:0,vx:0,vy:0,vz:0,yaw:0,viewYaw:0,pitch:0,
     speed:0,grounded:true,firstPerson:true,renderFirstPerson:true,running:false,
-    distance:0,stride:0,slope:0,waterDepth:0,active:false,binocular:false,zoom:6,opticsBlend:0,opticalPower:1};
+    distance:0,stride:0,slope:0,waterDepth:0,active:false,binocular:false,zoom:6,opticsBlend:0,opticalPower:1,flying:false,landingFlight:false};
   let lookYaw=0,lookPitch=0,orbit=0,boom=0,desiredBoom=3.65,restorePitch=null;
   let eyeY=0, gait=0, lean=0, landing=0, vertical=0, grace=0, pendingJump=0;
   let padX=0,padZ=0,padRun=false,drag=null,lockPending=false,dead=false;
+  let flightPad=0,land=null,safeReturn=null;
+  const ceiling=Math.max(4800,finite(h(spawn.x,spawn.z))+1950);
   let opticalTime=0,opticalZoom=6,baseFov=finite(camera.fov,61),lastFov=camera.fov;
   const oldTouch=canvas.style.touchAction;
   canvas.style.touchAction='none';
@@ -211,7 +214,7 @@ export function createHike(THREE, camera, terrain, canvas) {
     padZ=clamp(finite(forward),-1,1);
     padRun=!!run;
   }
-  function clearInput() {keys.clear();setMove();drag=null;pendingJump=0;}
+  function clearInput() {keys.clear();setMove();drag=null;pendingJump=0;flightPad=0;}
   function setLook(yaw,pitch,immediate=true) {
     lookYaw=angle(finite(yaw,lookYaw));
     const first=state.firstPerson||state.binocular;
@@ -242,9 +245,9 @@ export function createHike(THREE, camera, terrain, canvas) {
     }
     return state.firstPerson;
   }
-  function jump() {if(state.active&&!state.binocular)pendingJump=.115;}
+  function jump() {if(state.active&&!state.binocular&&!state.flying&&!state.landingFlight)pendingJump=.115;}
   function reset(x=spawn.x,z=spawn.z) {
-    clearInput();setBinocular(false);
+    clearInput();setBinocular(false);state.flying=state.landingFlight=false;land=safeReturn=null;
     const sx=clamp(finite(x,finite(spawn.x)),west,east),sz=clamp(finite(z,finite(spawn.z)),north,south);
     let px=sx,pz=sz,py=h(px,pz);
     gather(px,pz,true);
@@ -296,6 +299,134 @@ export function createHike(THREE, camera, terrain, canvas) {
     return state;
   }
 
+  function topAt(x,z,y=Infinity,margin=0){
+    gather(x,z);
+    let top=-Infinity;
+    for(const o of near){
+      if(o.top>y+.10)continue;
+      const dx=x-o.x,dz=z-o.z;
+      const u=Math.max(0,Math.abs(dx*o.c-dz*o.s)-o.hx);
+      const v=Math.max(0,Math.abs(dx*o.s+dz*o.c)-o.hz);
+      if(u*u+v*v<(RADIUS+o.r+margin)**2)top=Math.max(top,o.top);
+    }
+    return top;
+  }
+  function landingSpot(x,z){
+    x=clamp(x,west,east);z=clamp(z,north,south);
+    const y=h(x,z);
+    if(!Number.isFinite(y)||water(x,z)-y>.020||topAt(x,z,Infinity,.15)>y+.16)return null;
+    const slope=Math.hypot(h(x+.32,z)-h(x-.32,z),h(x,z+.32)-h(x,z-.32))/.64;
+    if(!Number.isFinite(slope)||slope>1.18)return null;
+    return {x,y,z};
+  }
+  function planLanding() {
+    const s=state;
+    let target=landingSpot(s.x,s.z);
+    // Over a fir, roof, or lake, glide to dry ground instead of teleporting
+    // the player or dropping them into the nearest invisible collision box.
+    for(let r=1;!target&&r<=465;r=r<8?r+1:r*1.32){
+      for(let i=0;i<18;i++){
+        const a=(i+.13*r)*TAU/18;
+        target=landingSpot(s.x+r*Math.cos(a),s.z+r*Math.sin(a));
+        if(target)break;
+      }
+    }
+    target=target||(safeReturn&&landingSpot(safeReturn.x,safeReturn.z))||landingSpot(spawn.x,spawn.z);
+    if(!target)return null;
+    const d=Math.hypot(target.x-s.x,target.z-s.z);
+    target.cruise=Math.max(s.y,target.y+1.6);
+    if(d>.13){
+      const n=Math.min(190,Math.ceil(d/3));
+      for(let i=0;i<=n;i++){
+        const t=i/n,x=mix(s.x,target.x,t),z=mix(s.z,target.z,t);
+        target.cruise=Math.max(target.cruise,finite(cameraFloor(x,z),s.y)+2.4,topAt(x,z,Infinity,.32)+.75);
+      }
+      target.cruise=Math.min(ceiling,target.cruise);
+    }
+    return target;
+  }
+  function setFlight(on) {
+    const s=state;
+    on=!!on;
+    if(dead||on===s.flying)return s.flying;
+    if(on){
+      safeReturn=landingSpot(s.x,s.z)||safeReturn;
+      land=null;s.landingFlight=false;s.grounded=false;
+      vertical=clamp(s.vy,-5,6);grace=0;landing=0;
+    }else {
+      land=planLanding();
+      if(!land)return true;
+      s.landingFlight=true;
+      vertical=Math.min(0,vertical);
+    }
+    pendingJump=0;flightPad=0;s.running=false;s.flying=on;
+    return s.flying;
+  }
+  function setFlightVertical(value=0) {
+    flightPad=state.active&&state.flying?clamp(finite(value),-1,1):0;
+    return flightPad;
+  }
+  function stepFlight(dt,held,dx,dz,input,side){
+    const s=state,oldX=s.x,oldY=s.y,oldZ=s.z;
+    const support=Math.max(finite(cameraFloor(oldX,oldZ),oldY),topAt(oldX,oldZ,oldY));
+    let targetY=oldY,horizontal=0,climb=0;
+    s.grounded=false;s.running=false;s.slope=mix(s.slope,0,ease(8,dt));
+    s.yaw=angle(s.yaw+angle(s.viewYaw-s.yaw)*ease(16,dt));
+    if(s.flying){
+      const boost=padRun||held('ShiftLeft')||held('ShiftRight');
+      horizontal=input*(boost?54:29);
+      const up=clamp(held('Space')-Math.max(held('ControlLeft'),held('ControlRight'),held('KeyQ'))+flightPad,-1,1);
+      const clearance=oldY-support-.32;
+      climb=Math.max(up*(boost?22:12),-Math.max(0,clearance)*8);
+      // No input means hover, not automatic ascent above the launch margin.
+      if(clearance<0)climb=Math.max(climb,-clearance*8);
+      targetY=ceiling;
+    }else {
+      const lx=land.x-oldX,lz=land.z-oldZ,d=Math.hypot(lx,lz);
+      targetY=d>.055?land.cruise:land.y;
+      if(d>.055&&oldY>=land.cruise-.09){
+        dx=lx/d;dz=lz/d;horizontal=Math.min(34,5*d);
+      }
+      else if(d<=.055){dx=dz=0;s.vx=s.vz=0;}
+      const dy=targetY-oldY;
+      climb=Math.sign(dy)*Math.min(dy>0?17:22,Math.sqrt(Math.abs(dy)*14),Math.abs(dy)*6);
+    }
+    s.vx=mix(s.vx,dx*horizontal,ease(s.flying?7:9,dt));
+    s.vz=mix(s.vz,dz*horizontal,ease(s.flying?7:9,dt));
+    vertical=mix(vertical,climb,ease(10,dt));
+    lean=mix(lean,clamp(side,-1,1)*.24,ease(8,dt));
+    // Allow feet to touch the support plane during take-off/landing, but
+    // never sink through it. Shallow water can be waded only after landing.
+    const finalLeg=s.landingFlight&&Math.hypot(land.x-oldX,land.z-oldZ)<.055;
+    const floor=finalLeg?land.y:Math.min(oldY,support);
+    let ny=clamp(oldY+vertical*dt,floor,ceiling);
+    if(s.landingFlight&&Math.abs(ny-targetY)<.011){ny=clamp(targetY,floor,ceiling);vertical=0;}
+    if(ny>=ceiling||ny<=floor)vertical=0;
+    const dd=Math.hypot(s.vx,s.vz)*dt;
+    const p=contacts(oldX+s.vx*dt,oldZ+s.vz*dt,Math.min(oldY,ny));
+    const stepFloor=finalLeg?land.y:finite(cameraFloor(p.x,p.z),Infinity);
+    const pd=Math.hypot(p.x-oldX,p.z-oldZ);
+    if(stepFloor<=ny+.005 && pd<=dd+.010){
+      s.x=p.x;s.z=p.z;
+    }else if(s.landingFlight&&!finalLeg){
+      // Vegetation may stream in after a course was plotted. Gain a little
+      // clearance and retry rather than fighting the collision every frame.
+      const tx=clamp(oldX+s.vx*dt,west,east),tz=clamp(oldZ+s.vz*dt,north,south);
+      land.cruise=Math.min(ceiling,Math.max(land.cruise,finite(cameraFloor(tx,tz),ny)+2,topAt(tx,tz)+.8));
+    }
+    s.y=ny;
+    s.vx=(s.x-oldX)/dt;s.vz=(s.z-oldZ)/dt;s.vy=(s.y-oldY)/dt;
+    s.speed=Math.hypot(s.vx,s.vz);
+    s.waterDepth=0;
+    if(finalLeg&&s.y<=land.y+.011){
+      s.x=land.x;s.z=land.z;s.y=land.y;
+      s.vx=s.vy=s.vz=s.speed=0;s.waterDepth=Math.max(0,water(s.x,s.z)-s.y);
+      s.landingFlight=false;s.grounded=true;
+      land=null;vertical=0;grace=.10;landing=.024;
+    }
+    advanceRig(dt);
+  }
+
   function step(dt) {
     const s=state;
     const held=k=>keys.has(k)?1:0;
@@ -308,6 +439,7 @@ export function createHike(THREE, camera, terrain, canvas) {
     const mag=Math.hypot(side,fwd),input=Math.min(1,mag);
     const cy=Math.cos(s.viewYaw),sy=Math.sin(s.viewYaw);
     let dx=(side*cy-fwd*sy)/(mag||1), dz=(-side*sy-fwd*cy)/(mag||1);
+    if(s.flying||s.landingFlight){stepFlight(dt,held,dx,dz,input,side);return;}
     let speed=0;
     const first=s.firstPerson||s.binocular;
     s.running=!!(!s.binocular&&input>.05&&(padRun||held('ShiftLeft')||held('ShiftRight')));
@@ -425,7 +557,8 @@ export function createHike(THREE, camera, terrain, canvas) {
   }
   const editable=target=>target?.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(target?.tagName);
   listen(win,'keydown',e=>{
-    if(dead||!state.active||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||editable(e.target)||!controls.has(e.code))return;
+    if(dead||!state.active||e.defaultPrevented||e.metaKey||e.altKey||editable(e.target))return;
+    if(e.ctrlKey&&!state.flying||(!controls.has(e.code)&&!(state.flying&&flightKeys.has(e.code))))return;
     e.preventDefault();
     if(!keys.has(e.code)&&!e.repeat){
       if(e.code==='KeyC')toggleView();
@@ -477,10 +610,10 @@ export function createHike(THREE, camera, terrain, canvas) {
     desiredBoom=clamp(desiredBoom+clamp(e.deltaY*(e.deltaMode===1?.045:.0032),-.7,.7),1.4,6.5);
   },{passive:false});
   function dispose(){
-    setActive(false);setBinocular(false);state.opticsBlend=0;lens(1);dead=true;
+    setActive(false);setBinocular(false);state.opticsBlend=0;lens(1);dead=true;state.flying=state.landingFlight=false;land=safeReturn=null;
     listeners.forEach(unlisten=>unlisten());listeners.length=0;
     canvas.style.touchAction=oldTouch;
   }
   reset();
-  return {update,state,setActive,setMove,setLook,look,pointer,toggleView,setBinocular,setZoom,jump,reset,dispose};
+  return {update,state,setActive,setMove,setLook,look,pointer,toggleView,setBinocular,setZoom,setFlight,setFlightVertical,jump,reset,dispose};
 }

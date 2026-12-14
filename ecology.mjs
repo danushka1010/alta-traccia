@@ -577,10 +577,19 @@ function installShader(mat, opt, shared) {
         // Blend fixed swaths into the living meadow using hiker distance.
         if(ecoRanges.y>65.)ecoEdge*=smoothstep(.136*ecoRanges.y,.247*ecoRanges.y,ecoDist);
         if(ecoWinter>.001){
-          float patchSeed=textureLod(ecoSnowNoise,ecoXZ*(1./440.),0.).r-.50;
-          float buried=smoothstep(.075,.24,patchSeed+.33*smoothstep(1820.,2510.,instanceMatrix[3].y));
-          transformed.y*=1.-ecoWinter*(.31+.67*buried);
-          ecoEdge*=1.-ecoWinter*.63*buried;
+          // Use the same broad slope, aspect and snowline as the ground.
+          // The tuft's local up vector follows its plot independent of yaw.
+          vec3 ecoN=normalize(instanceMatrix[1].xyz);
+          float ecoY=instanceMatrix[3].y;
+          float ecoLee=.24*ecoN.x-.97*ecoN.z;
+          vec3 broad=textureLod(ecoSnowNoise,ecoXZ*(1./32768.),0.).rgb-.50;
+          float retention=ecoN.y-.842+.146*smoothstep(1440.,2500.,ecoY)+.078*ecoLee+.032*broad.g;
+          float buried=smoothstep(-.066,.066,retention)*smoothstep(1190.,1700.,ecoY+118.*ecoLee+72.*broad.r);
+          // Only a handful of long, dry seed tips push through the pack.
+          // The mask is fixed at each root, including the depth pass.
+          float stalk=smoothstep(.84,.99,fract(dot(ecoXZ,vec2(.3273,.7101))));
+          transformed.y*=1.-ecoWinter*(.30+.38*buried);
+          ecoEdge*=1.-ecoWinter*buried*(1.-.59*stalk);
         }
         // Resolve the breeze in world space, irrespective of random tuft yaw.
         vec2 p=ecoXZ+(mat3(instanceMatrix)*position).xz;
@@ -641,6 +650,36 @@ function installShader(mat, opt, shared) {
         #endif
       `);
     }
+    // The top edge of the upright spray is u=.039. Warm bark lies at
+    // u<=.027. Use the existing needle mask: no new textures, geometry or
+    // shadow pass changes, and the snow moves with the wind, not the camera.
+    if(opt.tree&&!mat.isMeshDepthMaterial){
+      if(opt.tree==='far'){
+        // The distant profile has no individual branches. Fade to their mean
+        // reflected sky light towards the crown, keeping the foot dark.
+        shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>',`
+          #include <begin_vertex>
+          vColor.rgb+=ecoWinter*max(0.,position.y)*vec3(.089,.105,.125);`);
+      }else{
+        shader.vertexShader='varying float vBoughFrost;\n'+shader.vertexShader.replace(
+          '#include <begin_vertex>',`
+          #include <begin_vertex>
+          float exposure=.21+.54*smoothstep(.50,1.58,color.g);
+          float boughHeight=clamp(position.y,0.,1.);
+          vBoughFrost=ecoWinter*step(.033,uv.x)*exposure*(.60+.40*boughHeight);
+        `);
+        shader.fragmentShader='varying float vBoughFrost;\n'+shader.fragmentShader.replace(
+          '#include <alphatest_fragment>',`
+          #include <alphatest_fragment>
+          #ifdef USE_MAP
+            float powderMask=smoothstep(.50,.83,sampledDiffuseColor.g)
+                *(.24+.76*smoothstep(.25,.82,sampledDiffuseColor.a));
+            float snowCap=1.-.78*smoothstep(.30,.73,vMapUv.x);
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.60,.705,.82),vBoughFrost*powderMask*snowCap);
+          #endif
+        `);
+      }
+    }
     if(opt.tree) shader.fragmentShader='varying float vEcoOpacity;\n'+shader.fragmentShader.replace(
         '#include <alphatest_fragment>',`
           #include <alphatest_fragment>
@@ -650,7 +689,7 @@ function installShader(mat, opt, shared) {
           }
         `);
   };
-  const id=['eco5',!!opt.grass,!!opt.wave,!!opt.upright,opt.tree||'-'].join(':');
+  const id=['eco6-winter',!!opt.grass,!!opt.wave,!!opt.upright,opt.tree||'-'].join(':');
   mat.customProgramCacheKey=()=>id;
 }
 
@@ -691,7 +730,8 @@ export function createEcology(T,scene,terrain){
     for(const mesh of blossoms)mesh.visible=mesh.count>0&&shared.winter.value<.52;
   }
   const batches=[], layers=[];
-  const bounds=terrain.bounds||{};
+  const scenic=terrain.region?.id==='limides';
+  const bounds=scenic?{minX:-2300,maxX:2800,minZ:-3300,maxZ:1950}:terrain.bounds||{};
   const x0=bounds.minX??-4096,x1=bounds.maxX??4096,z0=bounds.minZ??-4096,z1=bounds.maxZ??4096;
   const inMap=(x,z)=>x>x0+.03&&x<x1-.03&&z>z0+.03&&z<z1-.03;
   const path=(x,z)=>terrain.pathDistance?.(x,z)??1e4;
@@ -713,6 +753,7 @@ export function createEcology(T,scene,terrain){
     const p=terrain.lakeStart;
     if(!p)return false;
     const dx=x-p.x,dz=z-p.z;
+    if(scenic)return dx*dx+dz*dz<13*13&&(.682*dx-.731*dz>0||dx*dx+dz*dz<3.1*3.1);
     return dx*dx+dz*dz<20*20&&(dx*dx+dz*dz<5*5||dx*(-2648-p.x)+dz*(3111-p.z)>0);
   }
   function batch(id,g,size,opt={}){
@@ -944,17 +985,21 @@ export function createEcology(T,scene,terrain){
     // Do not split contiguously seeded tiles when changing quality. The
     // outer ring still depicts their patchy real biomes on adjacent slopes.
     const distL=path(cx,cz), valley=h(cx,cz);
-    if(!inMap(cx,cz)||valley>2390)return;
-    const closeLake=abs(cx+2648)<350&&abs(cz-3118)<415;
+    if(!inMap(cx,cz)||valley>(scenic?2460:2390))return;
+    const closeLake=!scenic&&abs(cx+2648)<350&&abs(cz-3118)<415;
     const n=10;
     for(const [x,z,trunk,width,rot,tint] of closeLake&&!t.emit?[
       [-2650.02,3015.36,5.94,6.22,1.37,[.375,.363,.069]],
       [-2648.54,3013.25,1.73,2.25,.61,[.121,.205,.058]],
       [-2701.31,3099.67,8.43,7.46,4.66,[.237,.308,.055]]
+    ]:scenic&&!t.emit?[
+      [-44.8,13.3,8.0,6.2,.47,[.291,.329,.068]],
+      [31.0,48.7,3.45,2.7,.93,[.170,.246,.059]],
+      [34.3,-48.8,7.8,5.7,1.88,[.242,.283,.063]]
     ]:[]){
       if(x<bx||x>=bx+s||z<bz||z>=bz+s||wet(x,z)||!inMap(x,z))continue;
       const y=h(x,z);
-      if(y<1866||y>1900||built(x,z,2.5)||path(x,z)<4.1)continue;
+      if((scenic?(y<2172.2||y>2215):(y<1866||y>1900))||built(x,z,2.5)||path(x,z)<(scenic?2.2:4.1))continue;
       add(t,'larix',x,y,z,rot,width,trunk,width,tint);
       t.contacts.push({x,y,z,r:.021*width,height:trunk});
     }
@@ -963,11 +1008,12 @@ export function createEcology(T,scene,terrain){
       const x=bx+(i%n+.047+.906*r())*s/n,z=bz+(floor(i/n)+.047+.906*r())*s/n;
       if(!inMap(x,z)||wet(x,z))continue;
       const y=h(x,z);
-      if(y>2260)continue;
-      const altitude=1-smooth(1930,2245,y+(noise(x*.0098,z*.0098,71)-.5)*133);
+      if(y>(scenic?2370:2260))continue;
+      const altitude=1-smooth(scenic?2070:1930,scenic?2375:2245,y+(noise(x*.0098,z*.0098,71)-.5)*133);
       const stand=.67*noise((x+z*.32)*.011,(z-x*.31)*.012,98)+.33*noise(x*.036,z*.036,892);
       const gap=smooth(.49,.78,noise(x*.024,z*.024,712));
-      if(r()>altitude*(.051+.93*smooth(.25,.699,stand))*(1-.65*gap))continue;
+      const belt=scenic?smooth(48,145,Math.hypot(x,z))*(1-smooth(1520,1970,Math.hypot(x,z))):0;
+      if(r()>altitude*(.051+(.93+.27*belt)*smooth(scenic?.23:.25,scenic?.695:.699,stand))*(1-(.65-.12*belt)*gap))continue;
       const gx=(h(x+1,z)-h(x-1,z))*.5,gz=(h(x,z+1)-h(x,z-1))*.5;
       const steep=gx*gx+gz*gz;
       if(steep>.81||(nearPath&&path(x,z)<4.15)||built(x,z,3)||viewCorridor(x,z))continue;

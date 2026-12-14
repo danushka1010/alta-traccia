@@ -36,3 +36,9 @@ https://www.cai.it/wp-content/uploads/2024/04/8-1-Quaderno_1_2010.pdf
 https://rifugioauronzo.it/en/
 https://rifugiolavaredo.com/
 https://www.prenotarifugi.cai.it/en/detail/?id_cai=922000803
+
+LIMIDES — FALZAREGO / TOFANA DI ROZES
+Форма гор и расчёт света: тот же Copernicus WorldDEM-30, плитки N46 E011 и N46 E012.
+Отметки береговой линии Лимидеса: https://www.openstreetmap.org/way/38322023
+OpenStreetMap data © OpenStreetMap contributors, ODbL 1.0.
+Сезонная глубина воды, материалы, местная тропа и растения реконструированы для игры.

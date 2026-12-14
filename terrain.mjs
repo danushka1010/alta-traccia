@@ -43,7 +43,7 @@ function makeDistance(trail){
   };
 }
 
-export function decodeTerrain(buffer){
+export function decodeTerrain(buffer,region){
   const header=new Uint32Array(buffer,0,4);
   if(header[0]!==0x334c4f44 || header[3]!==header[1]*P) throw new Error('Неверный формат карты рельефа');
   const [,count,points,vertices]=header;
@@ -66,10 +66,10 @@ export function decodeTerrain(buffer){
     return a+b<=1 ? heights[k]*(1-a-b)+heights[k+1]*a+heights[k+V]*b :
       heights[k+V+1]*(a+b-1)+heights[k+V]*(1-a)+heights[k+1]*(1-b);
   }
-  const waypoints=stations.map(([x,z,name])=>({x,z,name,y:height(x,z)}));
+  const waypoints=(region?.stations||stations).map(([x,z,name,short])=>({x,z,name,short,y:height(x,z)}));
   const start={...waypoints[0]};
   const world={height,start,waypoints,trail,route:trail,credit,pathDistance:makeDistance(trail),
-    bounds:{minX:-4096,maxX:4096,minZ:-4096,maxZ:4096},waterLevel:(x,z)=>inLake(x,z)?lakeY:null,isWater:inLake};
+    region,bounds:region?.bounds||{minX:-4096,maxX:4096,minZ:-4096,maxZ:4096},waterLevel:(x,z)=>inLake(x,z)?lakeY:null,isWater:inLake};
   Object.defineProperty(world,'meshData',{value:{count,patch,heights,data}});
   return world;
 }
@@ -200,88 +200,125 @@ const terrainShade=`
     }
   }
   if(gWall>.001){
-    // Dolostone strata cross adjacent wall facets, including the saddle between
-    // Cima Grande and Cima Ovest. The second scale interrupts visible repetition.
-    float gPlane = smoothstep(.26,.74,abs(gN.x)/(abs(gN.x)+abs(gN.z)+.001));
-    // Layer joints are an independent geological coordinate. Their widths,
-    // tilt and exposed lip recur across different wall aspects, not by UV tile.
-    float gBedY = gP.y+gP.x*.054+gP.z*.030+gBroad.g*7.1+gFine.r*2.2;
-    vec2 gUvX = vec2(gP.z+gFine.g*4.7+gBroad.b*17.0,gBedY);
-    vec2 gUvZ = vec2(gP.x+gFine.b*4.7+gBroad.r*17.0,gBedY);
-    vec2 gStoneScale = vec2(.047,.041);
-    vec2 gX = gUvX*gStoneScale, gZ=gUvZ*gStoneScale;
-    vec3 gFaceX = texture2D(dolStone,gX).rgb;
-    vec3 gFaceZ = texture2D(dolStone,gZ).rgb;
-    vec3 gFace = mix(gFaceZ,gFaceX,gPlane);
-    vec2 gLayer = vec2(mix(gUvZ.x,gUvX.x,gPlane)*.0071,gBedY*.0103);
-    float gBand = texture2D(dolStrata,gLayer+vec2(.2*gBroad.b,.047*gFine.g)).g;
-    float gLvl = (gBedY+1.1*sin(gBedY*.061))/18.4;
-    float gRow = floor(gLvl), gPhase=fract(gLvl);
-    float gUnit = texture2D(dolNoise,vec2((gRow+.5)/256., 37.5/256.)).b;
-    float gEdgeAA = min(.22,max(.019,fwidth(gLvl)*.74));
-    float gJoint = smoothstep(.70+gUnit*.19-gEdgeAA,.70+gUnit*.19+gEdgeAA,gPhase)
-                   *(1.-smoothstep(.97-gEdgeAA,.97+gEdgeAA,gPhase));
-    float gShelf = smoothstep(.062-gEdgeAA,.062+gEdgeAA,gPhase)*
-                   (1.-smoothstep(.18+gUnit*.12-gEdgeAA,.18+gUnit*.12+gEdgeAA,gPhase));
-    float gExpose=smoothstep(.255,.685,gErode+.21*gFine.b+.20*gBroad.x);
-    float gHard = mix(gFace.g,gFace.r,.25)-.52;
-    float gOccl = .21*gJoint*(.28+.72*gExpose)+.22*max(0.,.33-gBand)+.09*max(0.,-gHard);
-    float gBedding = clamp((gBand-.32)*.63+gHard*.85+.10*gFine.b+.095*gBroad.b,-.42,.41);
-    float gOchre = clamp(.28+.72*gBroad.x+.38*gFine.y+.48*gHard+gUnit*.20,0.,1.);
-    vec3 gCliff = mix(vec3(.251,.262,.277),vec3(.421,.350,.271),gOchre);
-    gCliff *= max(.24,1.+gBedding*1.68+.14*gShelf*gExpose-gOccl);
-    vec2 gFaceNX = texture2D(dolStoneN,gX).rg*2.-1.;
-    vec2 gFaceNZ = texture2D(dolStoneN,gZ).rg*2.-1.;
-    vec3 gRidge = mix(vec3(gFaceNZ.x*sign(gN.z),gFaceNZ.y,0.),vec3(0.,gFaceNX.y,-gFaceNX.x*sign(gN.x)),gPlane);
+    // Limestone: tilt the bedding gently across the massif. Keep the long
+    // strata and fracture field independent of the normal projection blend:
+    // the same joint crosses a corner without stretching as the mesh changes.
+    float gPlane=smoothstep(.245,.755,abs(gN.x)/(abs(gN.x)+abs(gN.z)+.001));
+    float gBedY=gP.y+dot(gGround,vec2(.054,.030))+gBroad.g*7.1+gFine.r*2.2;
+    vec2 gAxis=vec2(.858,.514),gCrossAxis=vec2(-.514,.858);
+    float gStrike=dot(gGround,gAxis)-.057*gBedY+gBroad.b*13.7+gFine.g*2.9;
+    // Attenuate side-on projections rather than smearing a crack along a spur.
+    float gUpright=smoothstep(.12,.57,abs(dot(gN.xz,gCrossAxis)));
+    float gAcrossBed=smoothstep(.12,.46,abs(dot(gN.xz,gAxis)));
+    vec2 gOutcrop=vec2(gStrike,gBedY);
+    vec3 gSpur=texture2D(dolNoise,gOutcrop*vec2(.000155,.000032)).rgb-.5;
+    vec2 gBedding=vec2(dot(gGround,gCrossAxis),gBedY);
+    float gBand=(texture2D(dolStrata,gBedding*vec2(.0068,.0083)+gBroad.gb*.11).g-.324)*gAcrossBed;
+    // The long exposure is still visible across the valley. Fine white
+    // inclusions and limestone relief resolve on approach or through optics.
+    float gSlab=(texture2D(dolStone,gOutcrop*vec2(.0058,.0027)+gSpur.gb*.084).g-.482)*gUpright;
+    vec2 gX=vec2(gP.z+gFine.g*4.7+gBroad.b*17.,gBedY)*vec2(.037,.028);
+    vec2 gZ=vec2(gP.x+gFine.b*4.7+gBroad.r*17.,gBedY)*vec2(.034,.026);
+    vec3 gFace=mix(texture2D(dolStone,gZ).rgb,texture2D(dolStone,gX).rgb,gPlane);
+    float gHard=dot(gFace,vec3(.23,.56,.21))-.482;
+    float gExpose=smoothstep(-.24,.26,gSpur.g+.42*gFine.b+.17*gBroad.x);
+    // Vertical clefts split the shelves into uneven buttresses; break the
+    // edges on the smaller joint network and filter out sub-pixel cracks.
+    float gFault=gSpur.r+.34*gSpur.b+.11*gFine.g;
+    float gBlur=min(.21,.5*fwidth(gFault));
+    float gFissure=gFault+.107*gSlab+.046*gHard;
+    float gCleft=(1.-smoothstep(.009,.076+gBlur,abs(gFissure)))
+      *(.24+.76*gExpose)*(1.-smoothstep(.026,.17,gBlur))*gUpright;
+    float gShelf=smoothstep(-.018,.127,gBand+.13*gSlab);
+    float gShade=smoothstep(.035,.23,-gSlab-.62*gBand+.10*gSpur.r);
+    float gQuartz=smoothstep(.065,.217,gHard+.46*gSlab);
+    float gBleach=clamp(.52+.55*gBroad.b+.49*gSpur.b+.27*gFine.r+.29*gSlab,0.,1.);
+    vec3 gCliff=mix(vec3(.147,.169,.208),vec3(.389,.372,.353),gBleach);
+    gCliff+=vec3(.072,.024,-.024)*smoothstep(.12,.39,gBroad.x+.44*gFine.y+.28*gSlab);
+    gCliff*=clamp(.926+1.35*gHard+1.07*gSlab+.81*gBand+.39*gSpur.g+
+                  .11*gQuartz-.55*gCleft-.25*gShade,.16,1.94);
+    vec2 gFaceNX=texture2D(dolStoneN,gX).rg*2.-1.;
+    vec2 gFaceNZ=texture2D(dolStoneN,gZ).rg*2.-1.;
+    vec3 gRidge=mix(vec3(gFaceNZ.x*sign(gN.z),gFaceNZ.y,0.),vec3(0.,gFaceNX.y,-gFaceNX.x*sign(gN.x)),gPlane);
     if(dolUltra>.5){
-      vec2 gMx=mat2(.986,.169,-.169,.986)*gX*2.65+gFine.gb*.093;
-      vec2 gMz=mat2(.972,-.235,.235,.972)*gZ*2.73-gFine.rg*.107;
-      float gCliffDetail=1.-smoothstep(.13,.78,length(fwidth(mix(gMz,gMx,gPlane))));
+      vec2 gMx=mat2(.986,.169,-.169,.986)*gX*2.93+gFine.gb*.093;
+      vec2 gMz=mat2(.972,-.235,.235,.972)*gZ*3.12-gFine.rg*.107;
+      float gCliffDetail=1.-smoothstep(.13,.68,.108*length(fwidth(gP)));
       if(gCliffDetail>.001){
         vec3 gChip=mix(texture2D(dolStone,gMz).rgb,texture2D(dolStone,gMx).rgb,gPlane);
         vec2 gChipN=mix(texture2D(dolStoneN,gMz).rg,texture2D(dolStoneN,gMx).rg,gPlane)*2.-1.;
-        float gChipShade=gChip.g-.51;
-        gCliff*=1.+gCliffDetail*gChipShade*.47;
+        gCliff*=1.+gCliffDetail*(gChip.g-.482)*.52;
         gRidge+=vec3(gChipN.x*gN.z,gChipN.y,-gChipN.x*gN.x)*gCliffDetail*.37;
       }
     }
-    gRidge.y+=.235*(gShelf-.70*gJoint)*(.32+.68*gExpose);
-    // Retain the angular facets of weathered faces and brighten raised layers
-    // when sunlit via the actual lighting normal, rather than baked highlights.
-    vec3 gCut = gFacet*sign(dot(gN,gFacet));
-    gN = normalize(mix(gN,gCut,(.17+.17*gExpose)*gWall));
-    gNorm = mix(gNorm,gRidge*.81,gWall);
-    gCol = mix(gCol,gCliff,gWall);
+    // Opposite lips of a cleft turn in opposite directions in the sunlight.
+    vec3 gAcross=vec3(gN.z,0.,-gN.x);
+    vec2 gDx=vec2(dot(dFdx(gP),gAcross),dot(dFdy(gP),gAcross));
+    vec2 gDf=vec2(dFdx(gFault),dFdy(gFault));
+    float gLip=clamp(72.*dot(gDf,gDx)/(.00001+dot(gDx,gDx)),-1.,1.);
+    gRidge-=gAcross*(.58*gLip*gCleft*clamp(30.*gFissure,-1.,1.)+.43*gSpur.g+.26*gSlab);
+    gRidge.y+=.165*(gShelf-.73*gShade);
+    // Dislodge small pale chips into the scree without moving a path or
+    // hardening the boundary where the ground-only material takes over.
+    float gChipEdge=clamp(2.17*gSlab+1.29*gHard+.81*gSeed.r-.62*gFine.b+.46*gAlpine,-.96,.96);
+    float gOutcropMix=gWall+gWall*(1.-gWall)*gChipEdge;
+    vec3 gCut=gFacet*sign(dot(gN,gFacet));
+    gN=normalize(mix(gN,gCut,(.151+.183*gExpose)*gOutcropMix));
+    gNorm=mix(gNorm,gRidge*.86,gOutcropMix);
+    gCol=mix(gCol,gCliff,gOutcropMix);
   }
   // Seasonal high shaded pockets. Avoid snow where the route was graded.
   float gSnow = smoothstep(2755.,3030.,gP.y+158.*gBroad.r+82.*gFine.x+29.*gSeed.y)
     *smoothstep(.58,.94,gN.y)*smoothstep(-.80,.28,gN.x-gN.z*.65);
   gCol=mix(gCol,vec3(.68,.73,.76),gSnow);
-  // First snow: the floor is still tawny grass, high north-facing
-  // shelves catch snow. Reuse stable, mipmapped world-space fields.
+  // Continuous winter mantle. Gravity and exposure set the snowline,
+  // never a binary test against the small, repeating ground-grain map.
   if(dolWinter>.0){
-    float wHigh=smoothstep(1820.,2510.,gP.y);
-    float wRime=gSeed.r+.34*gFine.g+.14*gBroad.r+.17*gSeed.b;
-    float wMass=wRime+.33*wHigh-.27*(1.-gN.y)-.23*gN.z+.069*gN.x;
-    float wGrain=clamp(gCol.g-.21,-.18,.34);
-    wMass+=.19*wGrain+.10*gNorm.y-.092*gTrail;
-    float wAA=min(.13,.45*fwidth(wMass));
-    float wFlat=smoothstep(.395,.885,gN.y+.26*gNorm.y+.11*gSeed.g);
-    float wCatch=wFlat*(1.-smoothstep(.08,.94,gBeach));
-    float wDust=smoothstep(.075-wAA,.24+wAA,wMass)*wCatch;
-    float wMelt=smoothstep(-.055-wAA,.115+wAA,wMass)*wCatch*(1.-wDust);
-    // Grass dries in place. The path stays exposed where boots have
-    // compacted it; melting edges reveal dark, wet earth and limestone.
+    // Aspect matters in shade: north is -Z, easterly lee slopes hold drifts.
+    // Retention is governed by the interpolated DEM, not a changing LOD facet.
+    vec3 wN=normalize(dolN);
+    float wLee=.24*wN.x-.97*wN.z;
+    float wCold=smoothstep(1440.,2500.,gP.y);
+    float wBase=smoothstep(1190.,1700.,gP.y+118.*wLee+72.*gBroad.r);
+    // 3 x 16 m wind-sculpted flutes on a longer 11 x 40 m drift pattern.
+    // Their amplitude can fray a melting edge but cannot punch holes in flats.
+    vec2 wUv=gRunnelUV*vec2(.00128,.000245)+gFine.xz*.0036;
+    vec3 wRipple=texture2D(dolNoise,wUv).rgb-.5;
+    float wDrift=.048*(gErode-.5)+.032*gBroad.g+.025*gFine.r+.018*wRipple.b;
+    float wLoad=wN.y-.842+.146*wCold+.078*wLee+wDrift;
+    float wAA=min(.068,.53*fwidth(wLoad));
+    float wHold=smoothstep(-.066-wAA,.066+wAA,wLoad);
+    // Keep rock walls visible even at elevation; a light rim settles on
+    // projecting horizontal bedding, not the entire vertical cliff.
+    float wCap=smoothstep(.37,.66,wN.y);
+    float wShelf=smoothstep(.07,.28,gNorm.y)*gWall*wCap*.41;
+    // dolBed.z is a local bank mask, valid at both lakes' own elevations.
+    float wDry=1.-smoothstep(.23,.91,dolBed.z);
+    float wCatch=wBase*wDry;
+    float wCover=max(wHold*wCap,wShelf)*wCatch;
+    float wMelt=(1.-wCover)*smoothstep(-.18,.00,wLoad)*wCap*wBase;
     float wLuma=dot(gCol,vec3(.26,.63,.11));
     vec3 wStraw=mix(vec3(.99,.73,.56),vec3(1.32,.90,.47),.5+gFine.b);
     vec3 wEarth=mix(gCol*vec3(1.055,1.012,.987),
       wStraw*wLuma,clamp(1.12*gTurf*(1.-gWall),0.,1.));
-    wEarth*=1.-.33*wMelt;
-    vec3 wPowder=vec3(.718,.794,.867)*(1.+.090*gSeed.b+.066*gFine.r+.21*wGrain);
-    wPowder=mix(wPowder,vec3(.52,.56,.61),.56*gTrail);
-    float wCover=wDust*(1.-gTrail*.45);
+    wEarth*=1.-.31*wMelt;
+    // The trodden centre is denser, darker and slightly granular. The rims
+    // retain their powder so footprints remain legible on and off the trail.
+    float wPress=smoothstep(.35,.84,gWalk+.052*gSeed.y);
+    float wRim=gTrail*(1.-wPress);
+    float wGrain=clamp(wLuma-.25,-.2,.31);
+    vec3 wCrystals=texture2D(dolNoise,gM*.236+vec2(.08,.41)).rgb-.5;
+    vec3 wPowder=vec3(.766,.813,.875)*
+      (1.+.082*wRipple.b+.054*gFine.g+.066*(gErode-.5)+.084*wCrystals.b*gNear+.08*wRim);
+    vec3 wPacked=vec3(.384,.419,.451)*(1.+.51*wGrain+.093*gSeed.z+.18*wCrystals.b*gNear);
+    wPowder=mix(wPowder,mix(wPacked,gCol,.113),wPress);
     gCol=mix(gCol,mix(wEarth,wPowder,wCover),dolWinter);
-    gNorm*=1.-.57*wCover*dolWinter;
+    // World-locked microfacets perturb the actual lighting normal. Texture
+    // mipmaps filter the crystals at grazing angles and in lake reflections.
+    vec3 wNormal=gNorm*(.115+.29*wPress);
+    wNormal.xz+=mat2(.87,.34,-.34,.87)*
+      (wRipple.rg*vec2(.037,.011)+wCrystals.rg*gNear*(.083+.033*wPress));
+    gNorm=mix(gNorm,wNormal,dolWinter*wCover);
   }
   diffuseColor.rgb = max(vec3(.005),gCol*dolBed.x);
 `;
@@ -324,7 +361,7 @@ async function makeMaterial(T,winter,snowNoise){
       .replace('#include <color_fragment>',terrainShade)
       .replace('#include <normal_fragment_maps>',terrainNormal);
   };
-  m.customProgramCacheKey=()=> 'dolomites-limestone-r7';
+  m.customProgramCacheKey=()=> 'dolomites-limestone-r8-winter';
   m.userData.ultra=(mode,cap)=>{
     textures.dolUltra.value=mode==='ultra'?1:0;
     for(let i=0;i<list.length;i++){
@@ -378,8 +415,9 @@ function adaptiveDetail(world,batches,patch,material){
         const visible=Math.max(0,d-(low?83:ultra?330:188))/step;
         let q=low?(visible<31?0:visible<95?1:visible<320?2:3)
           :ultra?(visible<191?0:visible<551?1:visible<980?2:3):(visible<120?0:visible<395?1:visible<750?2:3);
-        if(Math.abs(cx-38)<706 && Math.abs(cz-465)<295)q=Math.min(q,low?2:0);
-        if(Math.abs(cx+2646)<119&&Math.abs(cz-3115)<185&&d<580)q=Math.min(q,d<220?0:1);
+        if(!world.region&&Math.abs(cx-38)<706 && Math.abs(cz-465)<295)q=Math.min(q,low?2:0);
+        if(!world.region&&Math.abs(cx+2646)<119&&Math.abs(cz-3115)<185&&d<580)q=Math.min(q,d<220?0:1);
+        if(world.region&&Math.hypot(cx-world.start.x,cz-world.start.z)<115)q=Math.min(q,1);
         if(lods[k-p]!==q){lods[k-p]=q;changed=true;}
       }
       if(changed){
@@ -410,6 +448,7 @@ function adaptiveDetail(world,batches,patch,material){
 }
 function buildMesh(T,world,material){
   const {count,patch,heights,data}=world.meshData;
+  const extent=world.region?.rect||[-2826,2900,-2466,3330],waterY=world.region?.height??1866;
   const group=new T.Group();group.name='Dolomiti · Tre Cime';
   const cell=p=>{
     const w=Math.max(512,patch[p*4+2]);
@@ -430,7 +469,7 @@ function buildMesh(T,world,material){
         pos[o]=x+i*step;pos[o+1]=y;pos[o+2]=z+j*step;
         const nx=data[4*at]-127,nz=data[4*at+1]-127,ny=Math.max(0,127-Math.abs(nx)-Math.abs(nz)),s=32767/Math.sqrt(nx*nx+ny*ny+nz*nz);
         normals[o]=nx*s;normals[o+1]=ny*s;normals[o+2]=nz*s;
-        fields[o]=data[4*at+2];fields[o+1]=data[4*at+3];
+        fields[o]=world.region?Math.round(252-.23*data[4*at+2]):data[4*at+2];fields[o+1]=data[4*at+3];
         fields[o+2]=(Math.abs(pos[o]+2646)<100&&Math.abs(pos[o+2]-3115)<165)
           ?255*clamp((lakeY+.82-y)/.82,0,1):0;
       }
@@ -449,12 +488,25 @@ function buildMesh(T,world,material){
   adaptiveDetail(world,batches,patch,material);
   return group;
 }
-export async function createTerrain(THREE,scene){
+export async function createTerrain(THREE,scene,region){
   const url=new URL('./terrain-data.bin',import.meta.url);
   const winter={value:0},snowNoise={value:null};
   const material=THREE&&scene?makeMaterial(THREE,winter,snowNoise):null;
   let buffer;
-  if(url.protocol==='file:' && typeof process!=='undefined' && process.versions?.node){
+  if(region?.files){
+    const files=region.files.map(name=>new URL('./'+name,import.meta.url));
+    let parts;
+    if(url.protocol==='file:'&&typeof process!=='undefined'&&process.versions?.node){
+      const read=(await import('node:fs/promises')).readFile;
+      parts=await Promise.all(files.map(path=>read(path)));
+    }else parts=await Promise.all(files.map(async path=>{
+      const res=await fetch(path);
+      if(!res.ok)throw Error('Не загрузились высоты Лимидеса: '+res.status);
+      return res.arrayBuffer();
+    }));
+    const inflated=new Blob(parts).stream().pipeThrough(new DecompressionStream('gzip'));
+    buffer=await new Response(inflated).arrayBuffer();
+  }else if(url.protocol==='file:' && typeof process!=='undefined' && process.versions?.node){
     const bytes=await (await import('node:fs/promises')).readFile(url);
     buffer=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
   }else{
@@ -462,7 +514,7 @@ export async function createTerrain(THREE,scene){
     if(!res.ok)throw new Error('Карта высот не загрузилась: '+res.status);
     buffer=await res.arrayBuffer();
   }
-  const world=decodeTerrain(buffer);
+  const world=decodeTerrain(buffer,region);
   world.winter=winter;world.snowNoise=snowNoise;
   world.setWinter=active=>{winter.value=active?1:0;};
   if(THREE && scene){world.group=buildMesh(THREE,world,await material);scene.add(world.group);}
