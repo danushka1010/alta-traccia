@@ -3,7 +3,7 @@ import {outer,inner,lakeY,inLake,lakeDistance} from './lake-shore.mjs';
 const CENTER={x:-2648,z:3118}, X0=-2722,Z0=2980,X1=-2570,Z1=3255;
 const shader={
   name:'DolomiteLake',
-  uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},field:{value:null},time:{value:0},reflect:{value:1},sun:{value:null},mood:{value:0},rect:{value:null},refTexel:{value:null}},
+  uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},field:{value:null},time:{value:0},reflect:{value:1},sun:{value:null},mood:{value:0},rect:{value:null},refTexel:{value:null},lightColor:{value:null},sunEnergy:{value:1},windiness:{value:1}},
   vertexShader:`
     uniform mat4 textureMatrix;
     varying vec4 refUv;
@@ -24,6 +24,9 @@ const shader={
     uniform vec4 rect;
     uniform float mood;
     uniform vec2 refTexel;
+    uniform vec3 lightColor;
+    uniform float sunEnergy;
+    uniform float windiness;
     varying vec4 refUv;
     varying vec3 wpos;
     float hashLake(vec2 p){
@@ -41,7 +44,7 @@ const shader={
       float phase2=dot(p,b)*4.17+time*.95+.27*cos(p.x*.19-p.y*.12);
       float phase3=dot(p,c)*9.1-time*1.44+.39*sin(dot(p,a)*1.1);
       float phase4=dot(p,normalize(a+b))*16.8-time*2.17;
-      vec2 dd=(a*cos(phase)*.020+b*cos(phase2)*.011+c*cos(phase3)*.004+normalize(a+b)*cos(phase4)*.0017)*gust;
+      vec2 dd=(a*cos(phase)*.020+b*cos(phase2)*.011+c*cos(phase3)*.004+normalize(a+b)*cos(phase4)*.0017)*gust*windiness;
       vec3 N=normalize(vec3(-dd.x,1.,-dd.y));
       vec3 V=normalize(cameraPosition-wpos);
       float grazing=clamp(dot(N,V),0.,1.);
@@ -65,10 +68,22 @@ const shader={
         reflected=(texture2D(tDiffuse,uv2).rgb*.64+
           (texture2D(tDiffuse,uv2+refTexel*.65).rgb+texture2D(tDiffuse,uv2-refTexel*.65).rgb)*.18)*.94;
       }
-      vec3 H=normalize(V+sun);
-      float glint=pow(max(0.,dot(H,N)),mix(270.,86.,gust));
-      vec3 tint=mix(bottom,reflected,.125+f*.845);
-      tint+=glint*(.35+.5*mood)*mix(vec3(1.,.94,.82),vec3(1.,.68,.38),mood);
+      // Angle-dependent sun glitter. When a ridge hides the sun there is no
+      // painted-on bright streak: sunEnergy includes local horizon visibility.
+      vec3 sum=V+sun;
+      vec3 H=sum*inversesqrt(max(1e-6,dot(sum,sum)));
+      float alpha=mix(.018,.047,gust)*windiness;
+      alpha+=clamp(length(fwidth(N))*.35,0.,.034);
+      float nh=max(0.,dot(H,N));
+      float nh2=nh*nh;
+      float aa=max(.00008,alpha*alpha);
+      float roughDenom=1.+(aa-1.)*nh2;
+      float sparkleLobe=min(4.,aa/(roughDenom*roughDenom*3.14159))*.16;
+      float incidence=max(0.,dot(N,sun));
+      float glitter=sparkleLobe*smoothstep(.001,.13,incidence);
+      vec3 transmission=bottom*(.81+.19*min(sunEnergy,1.));
+      vec3 tint=mix(transmission,reflected,.10+f*.88);
+      tint+=glitter*min(2.2,sunEnergy)*lightColor;
       gl_FragColor=vec4(tint,1.);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -90,6 +105,20 @@ export function createLake(THREE,scene,terrain,renderer,readSun){
   const u=water.material.uniforms;
   u.field.value=field;u.rect.value=new THREE.Vector4(X0,Z0,X1-X0,Z1-Z0);u.sun.value=new THREE.Vector3(-.55,.56,.48).normalize();
   u.refTexel.value=new THREE.Vector2(1/480,1/380);
+  u.lightColor.value=new THREE.Color(0xfff2df);
+  // Pre-bake a compact radial horizon at lake level. Linear interpolation
+  // avoids search work per frame and interpolates the actual sun azimuth.
+  const horizon=new Float32Array(96);
+  for(let i=0;i<horizon.length;i++){
+    const a=i/horizon.length*Math.PI*2,dx=Math.cos(a),dz=Math.sin(a);
+    let maxSlope=-.06;
+    for(let d=38;d<9600;d=d*1.13+10){
+      const y=terrain.height(CENTER.x+dx*d,CENTER.z+dz*d);
+      if(Number.isFinite(y))maxSlope=Math.max(maxSlope,(y-lakeY-.25)/d);
+    }
+    horizon[i]=Math.atan(maxSlope);
+  }
+  let targetWind=1,targetMood=0;
   scene.add(water);
   const superRender=water.onBeforeRender.bind(water), lastCam=new THREE.Vector3(Infinity,Infinity,Infinity), lastRot=new THREE.Quaternion();
   let enabled=true,ultra=false,frame=0,lastFrame=-1,lastFov=-1,width=480,height=380;
@@ -119,9 +148,24 @@ export function createLake(THREE,scene,terrain,renderer,readSun){
         const want=Math.min(renderer.capabilities.maxTextureSize||2048,ultra?(binocular?1152:960):(binocular?768:480));
         if(width!==want){width=want;height=Math.round(width*(binocular?.75:.79));water.getRenderTarget().setSize(width,height);u.refTexel.value.set(1/width,1/height);lastFrame=-1;}
       }
-      const sun=readSun?.();if(sun?.target)u.sun.value.copy(sun.position).sub(sun.target.position).normalize();
+      u.mood.value+=(targetMood-u.mood.value)*.058;
+      u.windiness.value+=(targetWind-u.windiness.value)*.058;
+      const sun=readSun?.();
+      if(sun?.target){
+        const d=u.sun.value.copy(sun.position).sub(sun.target.position).normalize();
+        u.lightColor.value.copy(sun.color);
+        const h=(Math.atan2(d.z,d.x)/Math.PI*.5+1)%1*horizon.length;
+        const j=Math.floor(h),f=h-j;
+        const rim=horizon[j]*(1-f)+horizon[(j+1)%horizon.length]*f;
+        const clear=Math.max(0,Math.min(1,(Math.asin(d.y)-rim+.011)/.027));
+        u.sunEnergy.value=Math.max(0,sun.intensity)*clear*clear*(3-2*clear);
+      }
     },
     setQuality(v){enabled=v===true||v==='high'||v==='ultra';ultra=v==='ultra';u.reflect.value=enabled?1:0;lastFrame=-1;},
-    setMood(v){u.mood.value=v==='golden'?1:v==='dawn'?.85:v==='overcast'?.10:0;}
+    setMood(v,instant=false){
+      targetMood=v==='sunset'?1:v==='golden'?.75:v==='dawn'?.73:v==='overcast'?.10:0;
+      targetWind=v==='overcast'?1.42:v==='sunset'?.61:v==='golden'||v==='dawn'?.77:1;
+      if(instant){u.mood.value=targetMood;u.windiness.value=targetWind;}
+    }
   };
 }

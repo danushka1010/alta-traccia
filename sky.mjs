@@ -20,6 +20,7 @@ const skyFragment = /* glsl */`
   uniform sampler2D uAlto;
   uniform vec3 uSun, uCloudEye;
   uniform vec3 uWeather;
+  uniform float uDusk;
   uniform vec2 uWind;
   uniform float uLoaded;
 
@@ -33,6 +34,10 @@ const skyFragment = /* glsl */`
     dy.x -= floor(dy.x + 0.5);
     return textureGrad(uAlto, uv, dx, dy).rgb * uLoaded;
   }
+
+  uniform float uCloudDetail;
+  uniform sampler2D uCloudNoise;
+  vec2 eddy(vec2 p) { return texture2D(uCloudNoise,p).rg - 0.5; }
 
   void main() {
     vec3 ray = normalize(skyRay);
@@ -69,29 +74,77 @@ const skyFragment = /* glsl */`
     sunrise += vec3(0.084,0.022,0.031)*exp(-abs(h-0.095)*15.0)*max(0.0,-mu);
     vec3 space = day*(1.0-warm) + evening*uWeather.x + sunrise*morning;
     vec3 light = mix(vec3(1.00,0.94,0.82),vec3(1.0,0.62,0.27),warm);
-    float aa = 0.55 * fwidth(angle);
-    float disc = 1.0 - smoothstep(0.0043-aa,0.0051+aa,angle);
-    space += light * (disc * 10.0 + 0.72 * exp(-angle*26.0) + 0.33 * exp(-angle*8.2));
+    // The anti-solar afterglow is rose; only the western aerosol lobe goes amber.
+    float belt = exp(-abs(h-.104)*11.) * max(-mu,0.);
+    vec3 dusk = vec3(.030,.064,.151) + vec3(.136,.125,.188)*air
+      + vec3(.36,.146,.072)*rim + vec3(.15,.045,.071)*belt
+      + glow*(vec3(.33,.069,-.17)*air + vec3(.61,.103,-.09)*rim);
+    light = mix(light,vec3(1.,.47,.13),uDusk);
+    space = mix(space,dusk,uDusk);
+    // 0.53° sun: limb-darkened disc and distinct forward and aureole lobes.
+    float aa = max(.00004,.55*fwidth(angle));
+    float disc = 1.-smoothstep(.00465-aa,.00465+aa,angle);
+    float limb = sqrt(max(0.,1.-angle*angle*46248.));
+    space += light*(disc*(8.+6.*limb) + 1.12*exp(-angle*48.) + .37*exp(-angle*7.));
 
-    vec3 lower = ray + h * (uCloudEye + vec3(uWind.x,0.0,uWind.y));
-    vec3 upper = ray + h * (0.48 * uCloudEye + vec3(1.40*uWind.x,0.0,0.64*uWind.y));
-    vec2 cu = strata(lower).rg;
-    float cirrus = strata(upper).b;
-    vec3 veil = mix(vec3(1.33,1.41,1.47), vec3(1.49,0.93,0.65),warm);
-    space = mix(space, veil + light*glow*0.42, cirrus * (0.095 + 0.044*warm));
-    vec3 shadow = mix(vec3(0.225,0.315,0.444),vec3(0.25,0.236,0.293),warm);
-    vec3 white = mix(vec3(1.38,1.39,1.36),vec3(1.41,0.82,0.41),warm);
-    float through = mix(cu.g, 0.56*cu.g + 0.28*cu.r, morning);
-    vec3 cumulus = shadow * cu.r + white * through;
-    cumulus += light * ((1.0-cu.r) * cu.r * glow*1.10 + through*glow*0.34);
-    float clarity = mix(0.96,0.88,warm) * smoothstep(0.065,0.35,h);
-    vec3 sky = space*(1.0-clarity*cu.r) + cumulus*clarity;
+    vec3 drift = vec3(uWind.x,0.0,uWind.y);
+    // Bound shear when the hiker crosses the entire 12 km map.
+    vec3 offsetEye = uCloudEye*inversesqrt(1.0+6.0*dot(uCloudEye,uCloudEye));
+    vec3 base = normalize(ray + h*(2.06*offsetEye + 1.62*drift));
+    vec3 highDeck = ray + h*(0.89*offsetEye + drift*vec3(1.34,0.0,0.61));
+    vec3 bank = ray + h*(1.35*offsetEye + drift*vec3(0.75,0.0,1.13));
+    vec2 delta = vec2(0.0);
+    float fiber = 0.0;
+    if (uCloudDetail > 0.5) {
+      vec2 p = base.xz / (0.68+max(0.0,base.y));
+      vec2 a = eddy(p*0.22+uWind*0.031);
+      vec2 b = eddy(p*0.83+a*0.008-uWind*0.08);
+      vec2 c = eddy(p*2.25+b*0.012+uWind*0.23);
+      delta = 0.012*a+0.0055*b+0.0023*c;
+      fiber = b.y+c.x;
+      float px = max(length(dFdx(ray)),length(dFdy(ray)));
+      float zoom = 1.0-smoothstep(0.00027,0.00075,px);
+      if (uCloudDetail > 1.5 || zoom > 0.0) {
+        vec2 d = (textureLod(uCloudNoise,p*7.8+c*0.008-uWind*0.49,
+                 max(0.0,log2(max(px,0.00001)*2500.0))).rg-0.5)*max(zoom,uCloudDetail-1.0);
+        delta += d*0.00114;
+        fiber += d.y*0.8;
+      }
+    }
+    base.xz += delta;
+    base.y += delta.x*0.74;
+    vec2 cu = strata(base).rg;
+    float ice = strata(highDeck).b;
+    vec2 farCu = strata(vec3(-bank.z,bank.y*1.98,bank.x)).rg;
+    // Extinction across thin cirrus and a receding layer of broken clouds.
+    vec3 shade = mix(vec3(0.141,0.195,0.299),vec3(0.181,0.119,0.142),warm);
+    vec3 bright = mix(vec3(1.40,1.46,1.51),vec3(1.42,0.625,0.269),warm);
+    shade = mix(shade,vec3(0.084,0.056,0.105),uDusk);
+    bright = mix(bright,vec3(1.30,0.33,0.106),uDusk);
+    vec3 veil = bright*(0.80+glow*0.44)+shade;
+    space = mix(space,veil,ice*(0.12+0.11*warm));
+    float distant = 0.48*smoothstep(0.043,0.24,h)*(1.0-smoothstep(0.30,0.60,h));
+    space = space*(1.0-farCu.r*distant)+(shade*farCu.r+
+            bright*(0.77*farCu.g+0.19*farCu.r))*distant;
 
-    if (grey > 0.0001) {
-      vec3 layer = strata(vec3(upper.z, upper.y*1.24, -upper.x));
-      float structure = 0.20*cirrus + 0.22*layer.b + 0.15*layer.r + 0.17*cu.r - 0.11*cu.g;
-      vec3 covered = vec3(0.315,0.370,0.445)*(1.0-structure) +
-          rim*vec3(0.18,0.19,0.21) + vec3(0.23,0.215,0.185)*glow;
+    // A sunward optical-depth difference relights the baked extinction.
+    vec3 reach = uSun - ray*mu;
+    float exposed = cu.r - strata(base+reach*0.039).r;
+    if (uCloudDetail>0.5) exposed = mix(exposed,cu.r-strata(base+reach*0.011).r,0.48);
+    float lit = clamp(1.47*cu.g-0.196*cu.r,0.0,cu.r);
+    lit = mix(lit,0.40*cu.r+0.29*cu.g,morning*0.83);
+    lit = clamp(lit*(1.0-0.33*glow-0.25*uDusk)+
+        cu.r*(0.31*exposed + 0.080*fiber*(0.24+lit)),0.0,cu.r);
+    float fringe = cu.r*(1.0-cu.r);
+    vec3 body = shade*cu.r+bright*lit+
+        light*(fringe*(0.39+2.24*glow)+max(exposed,0.0)*cu.r*(0.11+0.63*glow));
+    float clarity = (0.970-0.038*warm)*smoothstep(0.046,0.26,h);
+    vec3 sky = space*(1.0-clarity*cu.r)+body*clarity;
+    if (grey>0.0001) {
+      vec3 layer = strata(vec3(highDeck.z,highDeck.y*1.24,-highDeck.x));
+      float tint = 0.24*ice+0.30*layer.b+0.08*layer.r+0.13*farCu.r+0.41*cu.r-0.39*cu.g;
+      vec3 covered = vec3(0.320,0.376,0.455)*(1.0-tint)+
+          rim*vec3(0.18,0.19,0.21)+vec3(0.27,0.251,0.225)*glow;
       sky = mix(sky,covered,grey);
     }
     gl_FragColor = vec4(sky, 1.0);
@@ -122,7 +175,7 @@ const aerial = /* glsl */`
       float alMean = 0.5*(alA+alB);
       float alDistance = max(alRange-52.0,0.0) * 0.001;
       float alMolecular = alDistance * 0.042 * clamp(1.0+(2200.0-alMid)*0.00011,0.66,1.30);
-      float alAerosol = alDistance * (0.043 + 0.018*alWarm + 0.060*alGrey) * alMean;
+      float alAerosol = alDistance * (0.043 + 0.019*uDusk + 0.018*alWarm + 0.060*alGrey) * alMean;
       float alCosine = clamp(dot(vAlpineRay,uAlpineSun)/alRange,-1.0,1.0);
       float alMie = inversesqrt(1.2784-1.056*alCosine);
       alMie *= alMie * alMie;
@@ -132,6 +185,9 @@ const aerial = /* glsl */`
       vec3 alBlue = mix(vec3(0.238,0.421,0.675),vec3(0.301,0.395,0.578),alWarm);
       vec3 alDust = mix(vec3(0.576,0.671,0.730),vec3(0.63,0.464,0.440),alWarm);
       alDust = mix(alDust, mix(vec3(0.83,0.856,0.875),vec3(1.31,0.824,0.390),alWarm),alForward);
+      // Cool shadows in side valleys; single-scattered light near the western pass.
+      alBlue = mix(alBlue,vec3(.197,.219,.415),uDusk);
+      alDust = mix(alDust,mix(vec3(.456,.308,.344),vec3(1.31,.56,.155),alForward),uDusk);
       vec3 alRayBeta = vec3(0.69,0.93,1.39) * alMolecular;
       vec3 alMieBeta = vec3(1.0,0.965,0.895) * (alAerosol+alLowHumidity);
       vec3 alBeta = alRayBeta + alMieBeta;
@@ -178,7 +234,7 @@ export function createSky(THREE, scene, renderer) {
     });
     shadow.camera.updateProjectionMatrix();
     shadow.bias = ultra ? -0.000039 : -0.000045;
-    shadow.normalBias = ultra ? 0.022 : 0.032;
+    shadow.normalBias = ultra ? 0.019 : 0.026;
     shadow.radius = 1.8;
   }
   configureShadow(shadowQuality);
@@ -197,9 +253,23 @@ export function createSky(THREE, scene, renderer) {
   const empty = new THREE.DataTexture(new Uint8Array([0,0,0,255]),1,1);
   empty.needsUpdate = true;
   const ridgeMask = {value:empty}, ridgeGain = {value:0};
+  const sunsetMask={value:empty}, sunsetGain={value:0};
+  // Tileable two-component velocity field; no extra download.
+  const gusts = new Uint8Array(256 * 256 * 2);
+  let seed = 0xacc173;
+  for (let n=0;n<gusts.length;n++) {
+    seed = (Math.imul(1664525,seed)+1013904223)>>>0;
+    gusts[n] = seed>>>24;
+  }
+  const noiseRG = new THREE.DataTexture(gusts,256,256,THREE.RGFormat);
+  noiseRG.wrapS = noiseRG.wrapT = THREE.RepeatWrapping;
+  noiseRG.magFilter = THREE.LinearFilter;
+  noiseRG.minFilter = THREE.LinearMipmapLinearFilter;
+  noiseRG.generateMipmaps = noiseRG.needsUpdate = true;
   const cloudEye = vec(), wind = new THREE.Vector2();
   const uniforms = {
-    uSun:{value:direction}, uWeather:{value:weather}, uCloudEye:{value:cloudEye},
+    uCloudNoise:{value:noiseRG}, uCloudDetail:{value:1},
+    uDusk:{value:0}, uSun:{value:direction}, uWeather:{value:weather}, uCloudEye:{value:cloudEye},
     uWind:{value:wind}, uAlto:{value:empty}, uLoaded:{value:0}, uElevation:{value:2330}
   };
   const vault = new THREE.Mesh(
@@ -231,21 +301,48 @@ export function createSky(THREE, scene, renderer) {
       uniforms.uAlto.value = texture;
       loaded = true;
     },undefined,()=>{ /* Clear-sky fallback remains fully playable offline. */ });
-    loader.load(new URL('./ridge-light.webp',import.meta.url).href,texture=>{
-      if (disposed) { texture.dispose(); return; }
-      texture.colorSpace = THREE.NoColorSpace;
-      texture.flipY = false; // row 0 is the north edge of the DEM (-Z)
-      texture.minFilter = THREE.LinearMipmapLinearFilter;
-      texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
-      texture.needsUpdate = true;
-      ridgeMask.value = texture;
-      ridgeLoaded = true;
-    },undefined,()=>{ /* Ground materials retain their normal local shadows. */ });
+    function loadRidge(path,mask) {
+      loader.load(new URL(path,import.meta.url).href,texture=>{
+        if (disposed) { texture.dispose(); return; }
+        texture.colorSpace = THREE.NoColorSpace;
+        texture.flipY = false;
+        texture.minFilter = THREE.LinearMipmapLinearFilter;
+        texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+        texture.needsUpdate = true;
+        mask.value = texture;
+        if (mask === ridgeMask) ridgeLoaded=true;
+      },undefined,()=>{});
+    }
+    loadRidge('./ridge-light.webp',ridgeMask);
+    loadRidge('./ridge-sunset.webp',sunsetMask);
   }
 
   // Let local contact shadows merge into the large-scale shaded relief. A
   // hard cutoff at the orthographic border would follow the hiker like a box.
+  // Two normalized tent kernels with receiver/occluder separation.
   const shadowChunk = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+    /#elif defined\( SHADOWMAP_TYPE_PCF_SOFT \)[\s\S]*?(?=#elif defined\( SHADOWMAP_TYPE_VSM \))/,
+    `#elif defined( SHADOWMAP_TYPE_PCF_SOFT )
+      vec2 pixel = shadowCoord.xy*shadowMapSize-.5, phase=fract(pixel);
+      float tight=0., wide=0., gap=0.;
+      for(int sy=-1;sy<=2;++sy) for(int sx=-1;sx<=2;++sx) {
+        vec2 offset=vec2(float(sx),float(sy));
+        vec2 p=(floor(pixel)+.5+offset)/shadowMapSize;
+        float dz=shadowCoord.z-unpackRGBAToDepth(texture2D(shadowMap,p));
+        #ifdef USE_REVERSEDEPTHBUF
+          dz=-dz;
+        #endif
+        vec2 dist=abs(offset-phase);
+        vec2 a=max(1.-dist,vec2(0.)), b=1.-.5*dist;
+        float hit=1.-step(dz,0.), weight=b.x*b.y*.25;
+        tight+=hit*a.x*a.y;
+        wide+=hit*weight;
+        gap+=max(dz,0.)*weight;
+      }
+      float span=shadowMapSize.x>3072.?78.:66.;
+      float radius=gap*263.5*.00465*shadowMapSize.x/(span*max(wide,.04));
+      shadow=1.-mix(tight,wide,.23+.77*smoothstep(.18,1.58,radius));
+    `).replace(
     'return mix( 1.0, shadow, shadowIntensity );',
     `vec2 alEdge = abs(shadowCoord.xy - 0.5);
      float alFade = smoothstep(0.33,0.5,max(alEdge.x,alEdge.y));
@@ -257,12 +354,16 @@ export function createSky(THREE, scene, renderer) {
     'getDirectionalLightInfo( directionalLight, directLight );',
     `getDirectionalLightInfo( directionalLight, directLight );
     #if defined(USE_FOG) && defined(FOG_EXP2)
-      if (uRidgeGain > 0.0) {
+      if (uRidgeGain + uSunsetGain > 0.0) {
         vec2 alXZ = (cameraPosition.xz + vAlpineRay.xz) * 0.00008138020833 + 0.5;
         vec3 alMask = texture2D(uRidgeLight,alXZ).rgb;
         float alGold = uAlpineWeather.x, alDawn = uAlpineWeather.z;
-        float alOccluded = dot(alMask,vec3((1.0-alGold-alDawn)*0.68,alGold*0.60,alDawn*0.62));
-        directLight.color *= 1.0-uRidgeGain*(1.0-uAlpineWeather.y)*alOccluded;
+        float alSet = uDusk*uSunsetGain;
+        float alOccluded = uRidgeGain*dot(alMask,vec3((1.0-alGold-alDawn)*.82,(alGold-alSet)*.78,alDawn*.80));
+        if (alSet > 0.) alOccluded += .90*alSet*texture2D(uSunsetMask,alXZ).r;
+        vec2 alBounds = abs(alXZ - .5);
+        alOccluded *= 1.-smoothstep(.47,.50,max(alBounds.x,alBounds.y));
+        directLight.color *= 1.0-(1.0-uAlpineWeather.y)*alOccluded;
       }
     #endif`);
   const patched = new WeakSet();
@@ -276,22 +377,25 @@ export function createSky(THREE, scene, renderer) {
         const previous = material.onBeforeCompile;
         const oldKey = material.customProgramCacheKey;
         const defaultKey = oldKey === THREE.Material.prototype.customProgramCacheKey
-          ? previous.toString() + ':alpine-haze-2' : null;
+          ? previous.toString() + ':alpine-haze-4' : null;
         material.customProgramCacheKey = function() {
-          return defaultKey ?? (oldKey.call(this) + ':alpine-haze-2');
+          return defaultKey ?? (oldKey.call(this) + ':alpine-haze-4');
         };
         material.onBeforeCompile = function(shader, gl) {
           previous.call(this,shader,gl);
           if (!shader.vertexShader.includes('#include <fog_vertex>') ||
               !shader.fragmentShader.includes('#include <fog_fragment>')) return;
+          shader.uniforms.uDusk = uniforms.uDusk;
           shader.uniforms.uAlpineSun = uniforms.uSun;
           shader.uniforms.uAlpineWeather = uniforms.uWeather;
           shader.uniforms.uAlpineElevation = uniforms.uElevation;
           shader.uniforms.uRidgeLight = ridgeMask;
           shader.uniforms.uRidgeGain = ridgeGain;
+          shader.uniforms.uSunsetMask = sunsetMask;
+          shader.uniforms.uSunsetGain = sunsetGain;
           shader.vertexShader = 'varying vec3 vAlpineRay;\n' + shader.vertexShader.replace(
             '#include <fog_vertex>', '#include <fog_vertex>\n vAlpineRay = mvPosition.xyz * mat3(viewMatrix);');
-          shader.fragmentShader = 'varying vec3 vAlpineRay;\nuniform vec3 uAlpineSun;\nuniform vec3 uAlpineWeather;\nuniform float uAlpineElevation;\nuniform sampler2D uRidgeLight;\nuniform float uRidgeGain;\n'
+          shader.fragmentShader = 'varying vec3 vAlpineRay;\nuniform vec3 uAlpineSun;\nuniform float uDusk;\nuniform vec3 uAlpineWeather;\nuniform float uAlpineElevation;\nuniform sampler2D uRidgeLight;\nuniform float uRidgeGain;\nuniform sampler2D uSunsetMask;\nuniform float uSunsetGain;\n'
             + shader.fragmentShader.replace('#include <tonemapping_fragment>', aerial+'\n#include <tonemapping_fragment>')
               .replace('#include <fog_fragment>', '#if !defined(FOG_EXP2)\n#include <fog_fragment>\n#endif')
               .replace('#include <shadowmap_pars_fragment>', shadowChunk)
@@ -303,26 +407,29 @@ export function createSky(THREE, scene, renderer) {
   }
 
   const gradient = (...colors)=>colors.map(color=>new THREE.Color(color));
-  const sunTint = gradient(0xfff1df,0xffc891,0xe6edff,0xffc584);
-  const zenith = gradient(0xd6eaff,0xcbdcff,0xe1ebfd,0xc5d3ff);
-  const albedo = gradient(0xd3ba9c,0xd9b08f,0xb2ac9e,0xd1ae93);
-  const horizon = gradient(0xcddbed,0xe0cbc1,0xc1c9d2,0xd8ced0);
+  const sunTint = gradient(0xfff1df,0xffc891,0xe6edff,0xffc584,0xff9f59);
+  const zenith = gradient(0xd6eaff,0xcbdcff,0xe1ebfd,0xc5d3ff,0xb6c9fb);
+  const albedo = gradient(0xd3ba9c,0xd9b08f,0xb2ac9e,0xd1ae93,0xc0998f);
+  const horizon = gradient(0xcddbed,0xe0cbc1,0xc1c9d2,0xd8ced0,0xc89c92);
   const right = vec(), up = vec(), worldUp = vec(0,1,0);
   const eye = vec(-307,2330,1200);
   const prevWeather = vec(-1,-1,-1);
+  let duskGoal=0;
   function setMood(name,instant=false) {
-    goal.set(name==='golden'?1:0, name==='overcast'?1:0, name==='dawn'?1:0);
-    if (instant) { weather.copy(goal); update(0,eye); }
+    duskGoal = name==='sunset' ? 1 : 0;
+    goal.set(name==='golden'?1:duskGoal, name==='overcast'?1:0, name==='dawn'?1:0);
+    if (instant) { weather.copy(goal); uniforms.uDusk.value=duskGoal; prevWeather.x=-1; update(0,eye); }
   }
   function tint(out,palette) {
-    const [day,gold,over,dawn] = palette, {x,y,z} = weather, w = 1-x-y-z;
-    out.setRGB(day.r*w+gold.r*x+over.r*y+dawn.r*z,
-               day.g*w+gold.g*x+over.g*y+dawn.g*z,
-               day.b*w+gold.b*x+over.b*y+dawn.b*z);
+    const [day,gold,over,dawn,last] = palette, d=uniforms.uDusk.value, {y,z} = weather, x=weather.x-d, w = 1-weather.x-y-z;
+    out.setRGB(day.r*w+gold.r*x+over.r*y+dawn.r*z+last.r*d,
+               day.g*w+gold.g*x+over.g*y+dawn.g*z+last.g*d,
+               day.b*w+gold.b*x+over.b*y+dawn.b*z+last.b*d);
   }
   const roundTo = (v,d) => Math.round(v/d)*d-v;
   function update(dt=0,viewer=eye) {
-    if (eye.distanceToSquared(viewer)>900*900) weather.copy(goal);
+    const jump=eye.distanceToSquared(viewer)>900*900;
+    if (jump) weather.copy(goal);
     eye.copy(viewer);
     dt = Math.min(0.2,Math.max(0,dt));
     elapsed += dt;
@@ -331,24 +438,28 @@ export function createSky(THREE, scene, renderer) {
       if (weather.distanceToSquared(goal)<1e-6) weather.copy(goal);
     }
     const {x:gold,y:grey,z:dawn} = weather, warm = gold+dawn;
-    if (!prevWeather.equals(weather)) {
+    const old=uniforms.uDusk.value;
+    const d=uniforms.uDusk.value=Math.min(gold,jump || Math.abs(old-duskGoal)<.0001
+      ? duskGoal : duskGoal+(old-duskGoal)*Math.exp(-dt*3.1));
+    if (d!==old || !prevWeather.equals(weather)) {
       prevWeather.copy(weather);
       // Take the short angular arc, but avoid a spurious noon elevation when
       // changing directly between east dawn and west golden hour.
       const azDay = Math.atan2(dayDir.x,-dayDir.z);
       const azGold = Math.atan2(sunsetDir.x,-sunsetDir.z);
       const azDawn = Math.atan2(sunriseDir.x,-sunriseDir.z) - Math.PI*2;
-      const az = azDay*(1-warm) + azGold*gold + azDawn*dawn;
-      const elevation = Math.asin(dayDir.y)*(1-warm) + Math.asin(sunsetDir.y)*gold + Math.asin(sunriseDir.y)*dawn;
+      const az = azDay*(1-warm) + azGold*(gold-d) + azDawn*dawn - d*95*Math.PI/180;
+      const elevation = Math.asin(dayDir.y)*(1-warm) + Math.asin(sunsetDir.y)*(gold-d) + Math.asin(sunriseDir.y)*dawn + d*3.7*Math.PI/180;
       const ground = Math.cos(elevation);
       direction.set(Math.sin(az)*ground,Math.sin(elevation),-Math.cos(az)*ground);
       right.crossVectors(worldUp,direction).normalize();
       up.crossVectors(direction,right);
       tint(sun.color,sunTint); tint(bounce.color,zenith); tint(bounce.groundColor,albedo);
       tint(fog.color,horizon);
-      sun.intensity = (3.14 + 0.24*gold - 0.08*dawn) * (1-0.87*grey);
-      bounce.intensity = 1.42 - 0.13*gold - 0.08*dawn + 0.58*grey;
+      sun.intensity = (3.14 + 0.24*gold - 0.54*d - 0.08*dawn) * (1-0.87*grey);
+      bounce.intensity = 1.42 - 0.13*gold - 0.12*d - 0.08*dawn + 0.58*grey;
     }
+    uniforms.uCloudDetail.value = shadowQuality==='low'?0:shadowQuality==='ultra'?2:1;
     uniforms.uElevation.value = eye.y;
     // Fallback for objects/materials that aren't opted into the layered model.
     fog.density = (0.000105 + 0.000016*warm + 0.000072*grey)
@@ -366,6 +477,7 @@ export function createSky(THREE, scene, renderer) {
     // The weather front evolves slowly; coordinates stay bounded on long hikes.
     wind.set(-0.35*Math.sin(elapsed*0.0024),0.28*Math.sin(elapsed*0.00135));
     if (loaded) uniforms.uLoaded.value = Math.min(1,uniforms.uLoaded.value+dt*1.85);
+    if (sunsetMask.value!==empty) sunsetGain.value=Math.min(1,sunsetGain.value+dt*1.85);
     if (ridgeLoaded) ridgeGain.value = Math.min(1,ridgeGain.value+dt*1.85);
   }
   function dispose() {
@@ -375,6 +487,8 @@ export function createSky(THREE, scene, renderer) {
     vault.geometry.dispose(); vault.material.dispose();
     if (loaded) uniforms.uAlto.value.dispose();
     if (ridgeLoaded) ridgeMask.value.dispose();
+    if (sunsetMask.value!==empty) sunsetMask.value.dispose();
+    noiseRG.dispose();
     empty.dispose();
     releaseShadowTargets();
   }

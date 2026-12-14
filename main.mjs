@@ -1,12 +1,12 @@
 import * as THREE from './three.module.min.js';
 import {createTerrain} from './terrain.mjs?v=3';
-import {createEcology} from './ecology.mjs?v=3';
+import {createEcology} from './ecology.mjs?v=4';
 import {createAvatar} from './avatar.mjs?v=3';
 import {createHike} from './hike.mjs?v=2';
-import {createSky} from './sky.mjs?v=3';
+import {createSky} from './sky.mjs?v=4';
 import {createRoute,createAmbience} from './route.mjs?v=3';
 import {createMap} from './map.mjs';
-import {createLake} from './lake.mjs?v=3';
+import {createLake} from './lake.mjs?v=4';
 import {estimateTerrainDistance,binocularFrame} from './optics.mjs?v=3';
 
 const el=id=>document.getElementById(id);
@@ -24,13 +24,18 @@ try{const v=Number(localStorage.getItem('alta-quality-v3'));if(Number.isInteger(
 const initialQuality=({auto:0,high:1,low:2,ultra:3})[requestedQuality]??savedQuality;
 let entered=false, modal='', muted=false, photo=false, spot='trail', quality=initialQuality, mood=0, resumeFocus;
 let toastTimer=0, last=0, uiAt=0, ecoAt=0, qualityTime=0, frames=0, frameSum=0, fps=60, autoDpr=1, glLost=false, software=false, lastRender=-1000, autoLite=false;
-const moods=[['day','День'],['golden','Золотой час'],['overcast','Пасмурно'],['dawn','Рассвет']];
+const moods=[['day','День'],['golden','Золотой час'],['overcast','Пасмурно'],['dawn','Рассвет'],['sunset','Закат']];
+const lightParam=new URLSearchParams(location.search).get('light');
+let manualLight=moods.some(v=>v[0]===lightParam);
+if(manualLight)mood=moods.findIndex(v=>v[0]===lightParam);
 const qnames=['авто','высокая','легче','ультра'];
 let fpsUi=false, fpsUiAt=0, fpsUiCount=0, fpsUiSum=0, pendingResize=false;
 const bearings=['С','СВ','В','ЮВ','Ю','ЮЗ','З','СЗ'];
 const ahead=new THREE.Vector3(), initCam=new THREE.Vector3(), initLook=new THREE.Vector3();
 const rangeDir=new THREE.Vector3();
-let scopeVisible=false, opticsAt=-Infinity, displayedZoom=1, forceHud=false;
+let scopeVisible=false, opticsAt=-Infinity, displayedZoom=1, opticOpacity='', forceHud=false;
+let tileX=Infinity,tileZ=Infinity,tileZoom=0,photoEscapeAt=-Infinity;
+const hikerPose={};
 let opticW=0,opticH=0;
 function layOutOptic(w,h){
   if(w===opticW&&h===opticH)return;
@@ -54,9 +59,9 @@ function syncOptics(state,time){
   if(!active)return;
   layOutOptic(innerWidth,innerHeight);
   const zoom=state.zoom??6;
-  el('optics').style.opacity=String(Math.min(1,Math.max(0,blend*1.48-.06)));
-  el('optics').setAttribute('data-zoom',String(zoom));
-  if(displayedZoom!==zoom){displayedZoom=zoom;set('optic-mag',fmt.format(zoom)+'×');el('optic-minus').disabled=zoom<=4;el('optic-plus').disabled=zoom>=10;}
+  const opacity=String(Math.min(1,Math.max(0,blend*1.48-.06)));
+  if(opacity!==opticOpacity){opticOpacity=opacity;el('optics').style.opacity=opacity;}
+  if(displayedZoom!==zoom){displayedZoom=zoom;el('optics').setAttribute('data-zoom',String(zoom));set('optic-mag',fmt.format(zoom)+'×');el('optic-minus').disabled=zoom<=4;el('optic-plus').disabled=zoom>=10;}
   if(time-opticsAt<220)return;
   opticsAt=time;
   camera.getWorldDirection(rangeDir);
@@ -107,7 +112,7 @@ async function boot(){
   map=createMap(terrain,lake);sound=createAmbience(terrain);
   if(terrain.credit)el('credits-text').textContent='Авторская реконструкция, не для навигации. '+terrain.credit;
   if(sky.bindHaze){for(const g of [terrain.group,ecology.group,route.group]) if(g)sky.bindHaze(g);}
-  fillDestinations();configureMenuCamera();
+  fillDestinations();setMood(true);configureMenuCamera();
   if(terrain.update)terrain.update(terrain.start.x,terrain.start.z);
   ecology.update(terrain.start.x,terrain.start.z,0);route.update(terrain.start.x,terrain.start.z,0);
   avatar.group.visible=false;
@@ -148,7 +153,7 @@ function applyQuality(showText=true){
   terrain?.setQuality?.(mode,anisotropy);ecology?.setQuality?.(mode);
   sky?.setQuality?.(mode);route?.setQuality?.(mode,anisotropy);avatar?.setQuality?.(mode,anisotropy);
   lake?.setQuality?.(mode==='ultra'?'ultra':mode==='low'||touch?'low':'high');
-  game.dataset.quality=mode;
+  game.dataset.quality=mode;tileX=tileZ=Infinity;
   if(modal)pendingResize=true;else resize();
   set('quality','Графика: '+qnames[quality]);el('admin-graphics').value=String(quality);
   if(showText)notify('Графика: '+qnames[quality]);
@@ -171,9 +176,9 @@ function notify(s,ms=2800){
 }
 function start(x,z,kind){
   if(!hike)return;
-  if(kind&&kind!==spot){spot=kind;if(kind==='lake')mood=1;else mood=0;setMood();}
+  if(kind&&kind!==spot){spot=kind;if(!manualLight){mood=kind==='lake'?1:0;setMood();}}
   if(!entered){entered=true;show('menu',false);show('hud',true);avatar.group.visible=true;visited.add(0);}
-  if(Number.isFinite(x)&&Number.isFinite(z)){hike.setBinocular?.(false);hike.reset(x,z);}
+  if(Number.isFinite(x)&&Number.isFinite(z)){hike.setBinocular?.(false);hike.reset(x,z);tileX=tileZ=Infinity;}
   if(spot==='lake'&&Number.isFinite(x)&&Number.isFinite(z)&&lake){
     const vx=lake.center.x-x,vz=lake.center.z-z;
     hike.setLook?.(Math.atan2(-vx,-vz),-.012,true);
@@ -195,10 +200,12 @@ function fillDestinations(){
     }
   }
 }
-function setMood(){
-  sky?.setMood?.(moods[mood][0]);lake?.setMood?.(moods[mood][0]);set('lightbtn',moods[mood][1]);el('admin-weather').value=String(mood);
+function setMood(instant=false){
+  const [name,label]=moods[mood];
+  sky?.setMood?.(name,instant);lake?.setMood?.(name,instant);ecology?.setWeather?.(name,instant);
+  set('lightbtn',label);el('admin-weather').value=String(mood);
 }
-function cycleMood(){mood=(mood+1)%moods.length;setMood();notify(moods[mood][1]);}
+function cycleMood(){manualLight=true;mood=(mood+1)%moods.length;setMood();notify(moods[mood][1]);}
 function openPanel(kind){
   if(!terrain)return;
   if(!modal)resumeFocus=document.activeElement;
@@ -216,7 +223,13 @@ function closePanel(lock=false){
 }
 function togglePhoto(){
   if(!entered||modal)return;
-  photo=!photo;document.body.classList.toggle('photo',photo);if(photo)notify('Интерфейс скрыт · P, чтобы вернуть');
+  photo=!photo;
+  document.body.classList.toggle('photo',photo);
+  show('photo-exit',photo);
+  set('admin-photo',photo?'Вернуть интерфейс':'Вид без интерфейса');
+  if(photo)notify(touch?'Вид без интерфейса':'Интерфейс скрыт · P или Esc, чтобы вернуть');
+  else{clearTimeout(toastTimer);show('toast',false);}
+
 }
 function hud(state){
   set('elevation',fmt.format(Math.round(state.y))+' м');
@@ -250,13 +263,23 @@ function tick(time){
   } else if(!modal){
     hike.update(dt);
     const state=hike.state;
-    avatar.update(dt,{...state,firstPerson:state.renderFirstPerson??state.firstPerson,height:terrain.height,binocularBlend:state.opticsBlend});
+    Object.assign(hikerPose,state);hikerPose.firstPerson=state.renderFirstPerson??state.firstPerson;
+    hikerPose.height=terrain.height;hikerPose.binocularBlend=state.opticsBlend;avatar.update(dt,hikerPose);
     syncOptics(state,time);
     if(forceHud||time-uiAt>160){forceHud=false;uiAt=time;hud(state);}
     if(!muted)sound?.update(dt,state);
   }
-  if(entered&&time-ecoAt>70){ecoAt=time;const {x,z,binocular,zoom}=hike.state;terrain.update?.(x,z);ecology.update(x,z,dt);route.update(x,z,dt,binocular?zoom:1);}
-  route.animate?.(time*.001);sky.update((!entered||modal)?Math.min(.2,software?.23:.058):dt,camera.position);lake?.update?.(time*.001,camera,hike.state.binocular);renderer.render(scene,camera);
+  if(entered&&time-ecoAt>70){
+    ecoAt=time;
+    const {x,z,binocular,zoom}=hike.state,power=binocular?zoom:1;
+    // Stream the same geometry and LODs when their inputs move. Wind, birds
+    // and all per-frame visuals continue independently at the frame rate.
+    if(Math.abs(x-tileX)+Math.abs(z-tileZ)>0.002||Math.abs(power-tileZoom)>.005){
+      tileX=x;tileZ=z;tileZoom=power;
+      terrain.update?.(x,z);ecology.update(x,z,dt);route.update(x,z,dt,power);
+    }
+  }
+  ecology.animate?.(time*.001);route.animate?.(time*.001);sky.update((!entered||modal)?Math.min(.2,software?.23:.058):dt,camera.position);lake?.update?.(time*.001,camera,hike.state.binocular);renderer.render(scene,camera);
   if(entered&&!modal&&fpsUi&&raw>0&&raw<2){
     if(!fpsUiAt)fpsUiAt=time;
     fpsUiCount++;fpsUiSum+=raw;
@@ -290,16 +313,22 @@ el('quiet').addEventListener('click',()=>{muted=!muted;set('quiet',muted?'Зву
 el('quality').addEventListener('click',()=>changeQuality((quality+1)%4));
 el('adminbtn').addEventListener('click',()=>openPanel('admin'));
 el('admin-graphics').addEventListener('change',e=>changeQuality(Number(e.target.value)));
-el('admin-weather').addEventListener('change',e=>{const selected=Number(e.target.value);if(moods[selected]){mood=selected;setMood();}});
+el('admin-weather').addEventListener('change',e=>{const selected=Number(e.target.value);if(moods[selected]){manualLight=true;mood=selected;setMood();}});
 el('admin-fps').addEventListener('click',toggleFps);
 el('photo-exit').addEventListener('click',()=>{if(photo)togglePhoto();});
-el('admin-photo').addEventListener('click',()=>{closePanel(false);if(!photo)togglePhoto();});
+el('admin-photo').addEventListener('click',()=>{closePanel(false);togglePhoto();});
 el('admin-reset').addEventListener('click',()=>{visited.clear();visited.add(0);start(terrain.start.x,terrain.start.z,'trail');});
 document.addEventListener('keydown',e=>{
   if(e.repeat||e.altKey||e.ctrlKey||e.metaKey)return;
   if(e.code==='Escape'&&modal){closePanel(false);return;}
   if(!entered)return;
-  if(e.code==='Escape'&&!modal){if(!document.pointerLockElement)openPanel('pause');return;}
+  if(e.code==='Escape'&&!modal){
+    if(!document.pointerLockElement){
+      if(photo){photoEscapeAt=performance.now();togglePhoto();}
+      else if(performance.now()-photoEscapeAt>250)openPanel('pause');
+    }
+    return;
+  }
   if(e.code==='KeyY'){e.preventDefault();modal==='admin'?closePanel(true):openPanel('admin');return;}
   if(e.code==='KeyM'){e.preventDefault();modal==='map'?closePanel(false):openPanel('map');return;}
   if(modal)return;
@@ -313,7 +342,10 @@ document.addEventListener('keydown',e=>{
 let hadLock=false;
 document.addEventListener('pointerlockchange',()=>{
   const owns=document.pointerLockElement===renderer?.domElement;
-  if(hadLock&&!owns&&entered&&!modal)openPanel('pause');
+  if(hadLock&&!owns&&entered&&!modal){
+    if(photo){photoEscapeAt=performance.now();togglePhoto();}
+    else if(performance.now()-photoEscapeAt>250)openPanel('pause');
+  }
   hadLock=owns;
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&entered){hike?.setActive(false);if(!modal)openPanel('pause');}});

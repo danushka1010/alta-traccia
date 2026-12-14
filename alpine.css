@@ -51,5 +51,7 @@ body.photo .optic-readout,body.photo .optic-actions{display:none}
 #fps-indicator{position:fixed;right:max(16px,env(safe-area-inset-right));top:65px;padding:5px 8px;z-index:4;background:#0c1917dc;border:1px solid #9aaf7480;border-radius:6px;font:600 .73rem/1.1 monospace;color:#f3e8bf;pointer-events:none}
 body.photo #fps-indicator{display:none}
 @media(max-width:440px){.admin-grid{gap:7px}.admin-tile{padding:8px}.admin-tile select{font-size:.8rem}.topline{gap:4px} .tools button{padding-inline:5px}}
-#photo-exit{display:none}
-@media(pointer:coarse){body.photo #photo-exit{display:block;position:fixed;bottom:12px;right:12px;z-index:8}}
+#photo-exit { position:fixed; right:max(15px,env(safe-area-inset-right)); bottom:max(16px,env(safe-area-inset-bottom)); z-index:8; min-height:37px; padding:5px 9px 5px 12px; border-color:#c3c9ae61; background:#142127cc; color:#f4ead7; font-size:.79rem; }
+#photo-exit:hover { background:#263839; }
+#photo-exit kbd{ display:inline-block; margin-left:6px; padding:2px 5px; font:600 .66rem var(--ui); background:#ffffff17; border:1px solid #eacfa953; border-radius:4px; }
+@media(pointer:coarse){#photo-exit{min-height:44px}#photo-exit kbd{display:none}}

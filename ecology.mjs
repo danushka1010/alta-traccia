@@ -255,22 +255,26 @@ function blades(T,form=0) {
     const tip=plus(plus(foot,dx),[0,h*(1-spread*.27),0]);
     const rad=polar(a+1.57+r()*1.2-.6,width*(.013+r()*.020));
     const N=norm(polar(a,.45,.78)), tone=.62+r()*.51;
-    const root=grey(.18*tone), body=grey(.82*tone), top=mul([1.2,1.06,.86],tone);
+    const dry=(.5+.5*sin(7.11*i+form))**3;
+    const body=mul(blend([.72,.88,.89],[1.18,.89,.6],dry),tone);
+    const root=mul(body,.23), top=mul(blend([1.04,1.17,.91],[1.51,1.19,.78],dry),tone);
+    const rim=polar(a+1.57,.37);
+    mid[0]+=rad[0]*sin(i*4.1)*1.4;mid[2]+=rad[2]*sin(i*4.1)*1.4;
     const j=m.put(sub(foot,rad),N,root,0,0,0);
     m.put(plus(foot,rad),N,root,1,0,0);
-    m.put(plus(mid,mul(rad,.67)),N,body,1,.54,.016);
-    m.put(sub(mid,mul(rad,.67)),N,body,0,.54,.016);
-    m.put(tip,N,top,.5,1,.09);
+    m.put(plus(mid,mul(rad,.67)),norm(plus(N,rim)),body,1,.54,.016);
+    m.put(sub(mid,mul(rad,.67)),norm(sub(N,rim)),mul(body,.87),0,.54,.016);
+    m.put(tip,norm(polar(a,.76,.46)),top,.5,1,.09);
     m.idx.push(j,j+1,j+2,j,j+2,j+3,j+3,j+2,j+4);
     if(form===2&&i<4){
-      // The dry inflorescence is detached from the leaf silhouette above it.
+      // Attach alternating spikelets to the flowering stem, not the leaf tip.
       const panicle=plus(tip,polar(a,.063,.255+r()*.15));
-      m.plane(mid,panicle,mul(rad,.38),mul(rad,.19),body,mul(top,1.19),N,.086);
+      m.plane(mid,panicle,mul(rad,.48),mul(rad,.32),body,mul(top,1.19),N,.086);
       for(let k=0;k<5;k++){
-        const u=(k+r()*.55)*.158,base=blend(tip,panicle,.2+.75*u);
-        const seed=plus(base,polar(a+(k%2?2:-2),.025+.055*(1-u),.024+r()*.029));
+        const u=(k+r()*.55)*.158,base=blend(mid,panicle,.6+.42*u);
+        const seed=plus(base,polar(a+(k%2?2:-2),.016+.034*(1-u),.047+r()*.018));
         const tint=mul([1.78,1.52,.97],.61+r()*.43);
-        m.tri(base,plus(seed,mul(rad,1.24)),plus(seed,[0,.056+.019*r(),0]),body,tint,top,N,.091);
+        m.tri(base,plus(seed,mul(rad,.93)),plus(seed,[0,.032+.014*r(),0]),body,tint,top,N,.091);
       }
     }
   }
@@ -307,9 +311,9 @@ function tuftFine(T,type=0){
     if(type===1&&j<3){
       const stem=plus(base,polar(a,d*.06,L*1.56));
       const wp=polar(a+1.57,.0062);
-      m.plane(plus(base,[0,.2,0]),stem,wp,mul(wp,.35),grey(.56),[1.21,1.07,.66],n,.13);
+      m.plane(base,stem,wp,mul(wp,.35),grey(.56),[1.21,1.07,.66],n,.13);
       for(let k=0;k<4;k++){
-        const bud=plus(stem,polar(a,-.018*(k%2?1:-1),-.031*k));
+        const bud=blend(stem,base,.06*k);
         m.tri(bud,plus(bud,polar(a+1.5,.028+k*.003,.053)),plus(bud,polar(a-1.51,.015,.09)),
           [.96,.86,.54],[.93,.783,.415],[1.32,1.09,.63],n,.132);
       }
@@ -517,9 +521,11 @@ function installShader(mat, opt, shared) {
   mat.onBeforeCompile=shader=>{
     shader.uniforms.ecoViewer=shared.eye;
     shader.uniforms.ecoClock=shared.clock;
+    if(opt.grass) shader.uniforms.ecoWind=shared.wind;
     shader.uniforms.ecoRanges=opt.ranges;
     shader.vertexShader=`
       uniform vec2 ecoViewer;
+      ${opt.grass?'uniform float ecoWind; varying vec2 vMeadow;':''}
       uniform float ecoClock;
       uniform vec4 ecoRanges;
       attribute float sway;
@@ -548,7 +554,20 @@ function installShader(mat, opt, shared) {
         vEcoOpacity=1.-ecoFar;
       `:''}
 
-      ${opt.wave?`
+      ${opt.grass?`
+        // Resolve the breeze in world space, irrespective of random tuft yaw.
+        vec2 p=ecoXZ+(mat3(instanceMatrix)*position).xz;
+        float h=max(position.y,0.);
+        float gust=.44+.41*sin(dot(p,vec2(.52,.27))-1.66*ecoClock)
+                       +.23*sin(dot(p,vec2(1.37,-.55))-3.2*ecoClock);
+        float ripple=sin(dot(p,vec2(4.67,2.91))-5.1*ecoClock);
+        vec2 wind=vec2(gust,.4*gust+.125*ripple)*ecoWind;
+        vec2 along=vec2(dot(wind,normalize(instanceMatrix[0].xz)),dot(wind,normalize(instanceMatrix[2].xz)));
+        float bend=.175*h*h/(.72+.44*h);
+        transformed.xz+=along*bend*length(instanceMatrix[1].xyz)/length(instanceMatrix[0].xyz);
+        transformed.y-=.5*bend*bend*dot(wind,wind);
+        vMeadow=vec2(uv.x,min(h,1.));
+      `:opt.wave?`
         float ecoGust=sin(dot(ecoXZ,vec2(.42,.31))+ecoClock*1.6)
                    +.44*sin(dot(ecoXZ,vec2(1.96,-.89))+ecoClock*2.43);
         transformed.xz+=vec2(1.,.41)*sway*ecoGust;
@@ -568,6 +587,31 @@ function installShader(mat, opt, shared) {
           normal *= faceDirection;
         #endif
       `);
+    if(opt.grass&&!mat.isMeshDepthMaterial){
+      // Three calls RE_Direct after both local and mountain shadow visibility.
+      shader.fragmentShader='varying vec2 vMeadow;\n'+shader.fragmentShader.replace(
+        '#include <lights_lambert_pars_fragment>',`
+        #include <lights_lambert_pars_fragment>
+        #undef RE_Direct
+        #define RE_Direct RE_Meadow
+        void RE_Meadow(IncidentLight sun, vec3 point, vec3 n, vec3 eye, vec3 coat,
+                       LambertMaterial leaf, inout ReflectedLight light){
+          float incidence=dot(n,sun.direction);
+          float forward=max(0.,-dot(eye,sun.direction));
+          float scatter=forward*forward*forward*forward*smoothstep(.03,.86,vMeadow.y);
+          vec3 diffuse=vec3(.09+.9*max(incidence,0.));
+          vec3 transmitted=vec3(1.,.91,.56)*(.31*max(-incidence,0.)+.39*scatter);
+          light.directDiffuse+=sun.color*BRDF_Lambert(leaf.diffuseColor)*(diffuse+transmitted);
+        }`).replace('#include <color_fragment>',`
+        #include <color_fragment>
+        diffuseColor.rgb*=mix(.66,1.,smoothstep(.0,.53,vMeadow.y));
+        #ifndef USE_MAP
+          float xLeaf=abs(2.*vMeadow.x-1.);
+          float vein=(1.-smoothstep(.04,.19,xLeaf))*(1.-smoothstep(.16,.62,fwidth(xLeaf)));
+          diffuseColor.rgb*=1.+vein*vec3(.23,.18,.10);
+        #endif
+      `);
+    }
     if(opt.tree==='far') shader.fragmentShader='varying float vEcoOpacity;\n'+shader.fragmentShader.replace(
         '#include <alphatest_fragment>',`
           #include <alphatest_fragment>
@@ -575,7 +619,7 @@ function installShader(mat, opt, shared) {
           if(ecoDither>=vEcoOpacity)discard;
         `);
   };
-  const id=['eco4',!!opt.wave,!!opt.upright,opt.tree||'-'].join(':');
+  const id=['eco5',!!opt.grass,!!opt.wave,!!opt.upright,opt.tree||'-'].join(':');
   mat.customProgramCacheKey=()=>id;
 }
 
@@ -598,7 +642,17 @@ function add(t,id,x,y,z,angle,sx,sy,sz,color,gx=0,gz=0) {
 export function createEcology(T,scene,terrain){
   const group=new T.Group();group.name='Alpine ecology';scene.add(group);
   const art=masks(T), h=(x,z)=>terrain.height(x,z);
-  const shared={eye:{value:new T.Vector2()},clock:{value:0}};
+  const shared={eye:{value:new T.Vector2()},clock:{value:0},wind:{value:1}};
+  let breeze=1;
+  function setWeather(name,instant=false){
+    breeze=name==='overcast'?1.56:name==='sunset'?.48:name==='golden'?.65:name==='dawn'?.54:1;
+    if(instant)shared.wind.value=breeze;
+  }
+  function animate(time){
+    const dt=max(0,min(.16,time-shared.clock.value));
+    shared.wind.value=mix(shared.wind.value,breeze,1-Math.exp(-dt*2.2));
+    shared.clock.value=time;
+  }
   const batches=[], layers=[];
   const bounds=terrain.bounds||{};
   const x0=bounds.minX??-4096,x1=bounds.maxX??4096,z0=bounds.minZ??-4096,z1=bounds.maxZ??4096;
@@ -625,7 +679,7 @@ export function createEcology(T,scene,terrain){
     return dx*dx+dz*dz<20*20&&(dx*dx+dz*dz<5*5||dx*(-2648-p.x)+dz*(3111-p.z)>0);
   }
   function batch(id,g,size,opt={}){
-    const o={...opt,ranges:{value:new T.Vector4(1,2,1,2)}};
+    const o={...opt,grass:['fescue','sedge','oatgrass','needlegrass','tall-sedge','sward'].includes(id),ranges:{value:new T.Vector4(1,2,1,2)}};
     const props={map:o.map||null,vertexColors:true,side:o.upright?T.DoubleSide:T.FrontSide,
       alphaTest:o.cutoff??0};
     const mat=o.crag?new T.MeshStandardMaterial({...props,roughness:.95,metalness:0,
@@ -682,9 +736,11 @@ export function createEcology(T,scene,terrain){
   const yBlend=(y,x,z)=>1-smooth(2335,2573,y+(noise(x*.035,z*.035)-.5)*110);
   const grass=(x,z)=>.59*noise((x+.07*z)*.122,(z-.16*x)*.13,17)+.29*noise(x*.38,z*.41,108)+.12*noise(x*1.45,z*1.48,7);
   function straw(x,z,dry,r){
-    const hue=sat((noise(x*.084,z*.092,9)-.17)*.94+.21*r()+.32*dry-.12);
-    const meadow=blend([.067,.164,.039],[.26,.258,.087],hue);
-    return mul(meadow,.86+.61*r());
+    // Cool pockets of new growth, olive sward and bleached seed grasses.
+    const patch=noise((x+.56*z)*.58,(z-.42*x)*.33,815);
+    const hue=sat(.76*noise(x*.084,z*.092,9)+.32*patch+.22*r()+.33*dry-.34);
+    const fresh=blend([.049,.124,.053],[.145,.204,.053],smooth(.08,.6,hue));
+    return mul(blend(fresh,[.323,.221,.083],smooth(.55,.96,hue)),.84+.44*r()+.13*patch);
   }
   // Each small plot approximates exposed slope; individual roots are sampled
   // on the actual triangle-walking surface. Never float atop an interpolation.
@@ -940,7 +996,7 @@ export function createEcology(T,scene,terrain){
     if(!Number.isFinite(x)||!Number.isFinite(z))return;
     lastX=x;lastZ=z;active=true;
     shared.eye.value.set(x,z);
-    shared.clock.value=typeof performance!=='undefined'?performance.now()*.001:shared.clock.value+dt;
+
     for(const l of layers)stream(l,x,z);
     // Hike only needs nearby collision discs. Replacing the array invalidates its
     // cache on fast travel as well as regular walking. No visible tree vanishes
@@ -971,5 +1027,5 @@ export function createEcology(T,scene,terrain){
     layers.forEach(l=>l.cells.clear());terrain.treeObstacles=[];
   }
   update(lastX,lastZ);
-  return {group,update,setQuality,dispose};
+  return {group,update,setQuality,dispose,setWeather,animate};
 }
