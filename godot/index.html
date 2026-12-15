@@ -90,12 +90,14 @@ body {
 	z-index: 1;
 }
 		#alta-label {position:absolute; inset:auto 0 9vh; text-align:center; font:14px system-ui; color:#fff; padding:.7em; text-shadow:0 1px 4px #000; pointer-events:none;}
+#fullscreen-btn{display:flex;align-items:center;justify-content:center;gap:.55rem;position:fixed;z-index:20;bottom:.85rem;right:.85rem;background:#152724ee;color:#fbf0da;border:1px solid #758878;border-radius:.65rem;padding:.55rem .75rem;font:600 .82rem system-ui;box-shadow:0 3px 16px #0c171477;cursor:pointer}#fullscreen-btn:hover,#fullscreen-btn:focus-visible{border-color:#eed39b;outline-offset:4px}#fullscreen-btn[hidden]{display:none}#fullscreen-btn svg{height:1.1rem;width:1.1rem}#fullscreen-note{display:none;position:fixed;z-index:21;right:.85rem;bottom:4rem;max-width:14rem;padding:.5rem .75rem;background:#152724;color:white;border-radius:.6rem;font:14px system-ui}#fullscreen-note.visible{display:block} @media(max-width:640px){#fullscreen-btn span{display:none}}
 </style>
 		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
 <link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
 <meta name="description" content="Высокая тропа: Доломиты, версия Godot для браузера">
 	</head>
 	<body>
+<button id="fullscreen-btn" type="button" aria-label="На весь экран" title="На весь экран · F11"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 6.5v-4h4m5 0h4v4m0 5v4h-4m-5 0h-4v-4"/></svg><span>На весь экран</span></button><div id="fullscreen-note" role="status"></div>
 		<canvas id="canvas">
 			Your browser does not support the canvas tag.
 		</canvas>
@@ -110,10 +112,11 @@ body {
 			<div id="status-notice"></div>
 		</div>
 
-		<script src="load-v2.js"></script>
+		<script src="load-v3.js"></script>
 		<script src="index.js"></script>
+<script src="r3-ui.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":38172196,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":38045344,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
